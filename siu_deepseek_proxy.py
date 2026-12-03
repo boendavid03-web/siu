@@ -3,6 +3,7 @@
 
 - 单文件、零第三方依赖（仅 Python 标准库），python 3.10+ 可直接运行。
 - 密钥只从本机环境变量或既有配置文件读取，绝不打印、绝不写入其他文件。
+- 所有出站模型请求均经 CONFIG['base_url']，可用环境变量指向 mock。
 - 只监听 127.0.0.1，不对外网开放。
 - 接口：
     GET  /health  -> {"ok": true, "model": ..., "key_configured": ...}
@@ -44,6 +45,12 @@ try:
     from siu_markers import parse_markers as _parse_markers
 except Exception:  # noqa: BLE001
     _parse_markers = None
+
+# 出站隐私过滤（A2）。纯函数模块；缺失时降级为不过滤（仅在打包缺文件的异常情况下）。
+try:
+    import siu_privacy
+except Exception:  # noqa: BLE001
+    siu_privacy = None
 
 STATE_PATH = Path(__file__).resolve().parent / "siu_state.json"
 AUTH_PATH = Path(__file__).resolve().parent / "siu_auth.json"
@@ -250,7 +257,14 @@ def _owner_user() -> dict | None:
                 picked = best[1]
         if picked is None and len(accounts) == 1:
             picked = accounts[0]
-        return _public_user(picked) if picked else None
+        if picked is not None:
+            return _public_user(picked)
+        # 冷启动：单用户模式下还没有任何账号时，返回虚拟本机 owner。
+        # 不落 siu_auth.json、不建账号；其状态文件在首次写入 user_states 时正常创建。
+        if _single_user_mode():
+            return {"id": "u_local", "name": "本机", "email": "",
+                    "passwordless": True, "created_at": 0}
+        return None
 
 
 def _session_user(headers) -> dict | None:
@@ -443,8 +457,22 @@ def _collect_push_ids(state: dict) -> set:
     return out
 
 
-def call_plain(messages: list, max_tokens: int = 700) -> str:
-    """非流式调用一次模型，用于离线推送生成简报。"""
+def call_plain(messages: list, max_tokens: int = 700, sensitive_texts=None) -> str:
+    """非流式调用一次模型，用于离线推送生成简报。
+
+    远程端点发送前用敏感记忆正文遮盖消息内容；日志只记命中条数，不打正文。"""
+    messages = list(messages or [])
+    if siu_privacy and not siu_privacy.endpoint_is_local(CONFIG["base_url"]) and sensitive_texts:
+        scrubbed, total = [], 0
+        for m in messages:
+            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                text, hits = siu_privacy.scrub_sensitive(m["content"], sensitive_texts)
+                total += hits
+                m = dict(m, content=text)
+            scrubbed.append(m)
+        messages = scrubbed
+        if total:
+            sys.stderr.write("[privacy] call_plain 远程遮盖 %d 处敏感文本\n" % total)
     body = {"model": CONFIG["model"], "messages": messages, "stream": False,
             "temperature": 0.6, "max_tokens": max_tokens}
     req = urllib.request.Request(
@@ -457,6 +485,28 @@ def call_plain(messages: list, max_tokens: int = 700) -> str:
     with urllib.request.urlopen(req, timeout=90) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+
+def _scrub_message_content(content, texts: list):
+    """遮盖一条消息内容里的敏感正文；内容可为 str 或多模态 parts 列表。
+
+    非字符串/未知结构原样返回；不就地修改原 dict/part。"""
+    if isinstance(content, str):
+        if siu_privacy:
+            content, _hits = siu_privacy.scrub_sensitive(content, texts)
+        return content
+    if isinstance(content, list):
+        out = []
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                p = dict(part)
+                if siu_privacy:
+                    p["text"], _hits = siu_privacy.scrub_sensitive(part["text"], texts)
+                out.append(p)
+            else:
+                out.append(part)
+        return out
+    return content
 
 
 TRAY_ALIVE_PATH = Path(__file__).resolve().parent / "siu_tray.alive"
@@ -503,7 +553,7 @@ def notify_windows(title: str, text: str):
         pass
 
 
-def push_brief(board: str, state: dict, settings: dict) -> str:
+def push_brief(board: str, state: dict, settings: dict, sensitive_texts=None) -> str:
     """让模型按当前真实数据写一条离线简报。"""
     prompt = (
         "【离线推送】用户在页面关闭期间也要收到一条每日简报。请根据下面本机真实数据，写一条他要的消息。\n"
@@ -520,7 +570,9 @@ def push_brief(board: str, state: dict, settings: dict) -> str:
     )
     sys_msg = ("你是 SIU，用户的个人 AI 伙伴，运行在他自己的电脑上。今天是 "
                + datetime.now().strftime("%Y年%m月%d日 %A") + "。语气克制、温暖、简短，中文。")
-    return call_plain([{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]).strip()
+    return call_plain([{"role": "system", "content": sys_msg},
+                        {"role": "user", "content": prompt}],
+                       sensitive_texts=sensitive_texts).strip()
 
 
 # ---------- 会话标题生成（/title）：模型优先，规则兜底，不写盘、不调 /chat、不注入人格 ----------
@@ -560,13 +612,18 @@ def _valid_title(t: str) -> bool:
     return _TITLE_BAD.search(t) is None
 
 
-def _model_title(text: str) -> str:
-    """单次低熵短请求取标题；超时 ≤8 秒，失败返回空串。"""
+def _model_title(text: str, sensitive_texts=None) -> str:
+    """单次低熵短请求取标题；超时 ≤8 秒，失败返回空串。
+
+    远程端点发送前先用敏感记忆正文遮盖标题原文；日志不记正文。"""
     if not CONFIG.get("api_key"):
         return ""
+    title_text = str(text or "")[:2000]
+    if siu_privacy and not siu_privacy.endpoint_is_local(CONFIG["base_url"]) and sensitive_texts:
+        title_text, _hits = siu_privacy.scrub_sensitive(title_text, sensitive_texts)
     body = {"model": CONFIG["model"], "messages": [
         {"role": "system", "content": "你只负责给一条聊天消息起一个短标题。"},
-        {"role": "user", "content": "只输出标题本身，3到8个汉字，不要标点、不要引号、不要冒号、不要解释。\n消息：" + text[:2000]},
+        {"role": "user", "content": "只输出标题本身，3到8个汉字，不要标点、不要引号、不要冒号、不要解释。\n消息：" + title_text},
     ], "stream": False, "temperature": 0.2, "max_tokens": 16}
     req = urllib.request.Request(
         CONFIG["base_url"].rstrip("/") + "/chat/completions",
@@ -599,13 +656,13 @@ def _rule_title(text: str) -> str:
     return "新对话"
 
 
-def generate_title(text: str) -> dict:
+def generate_title(text: str, sensitive_texts=None) -> dict:
     """返回 {"title": 3~8字, "source": "model"|"rule"}；任何失败都降级 rule，保证 200 可用。"""
     raw = str(text or "")[:2000]
     title, source = "", "rule"
     try:
         if CONFIG.get("api_key"):
-            cand = _clean_title(_model_title(raw))
+            cand = _clean_title(_model_title(raw, sensitive_texts=sensitive_texts))
             if _valid_title(cand):
                 title, source = cand, "model"
     except Exception:  # noqa: BLE001
@@ -664,6 +721,7 @@ def scheduler_tick():
         except OSError:
             page_open = False
         state = _read_json(state_path, {})
+        sensitive_texts = _sensitive_memory_texts(uid)
         for idx, board in enumerate(("work", "life")):
             cfg = pushes.get(board) or {}
             if not cfg.get("enabled") or not cfg.get("time"):
@@ -679,7 +737,7 @@ def scheduler_tick():
             # 到点一律入队 1 条：页面开着只跳过 Windows 通知，不再丢队列。
             text = ""
             try:
-                text = push_brief(board, state, settings)
+                text = push_brief(board, state, settings, sensitive_texts=sensitive_texts)
             except Exception:  # noqa: BLE001
                 text = ""
             if not text:
@@ -3523,6 +3581,21 @@ def _proactive_engine(user_id: str):
         return _STORES[key]
 
 
+def _sensitive_memory_texts(user_id: str) -> list:
+    """取该用户 active 记忆里 sensitivity=='sensitive' 的正文，供出站前遮盖。
+
+    任何失败静默返回空列表；正文不进日志。"""
+    if not user_id:
+        return []
+    try:
+        store = _memory_store(user_id)
+        rows = (store.list(status="active", limit=500) or {}).get("items") or []
+        return [str(r.get("content") or "") for r in rows
+                if r.get("sensitivity") == "sensitive" and r.get("content")]
+    except Exception:
+        return []
+
+
 MEMORY_TYPES = ("semantic", "episodic", "preference", "goal", "task", "reflection", "interaction")
 
 # 记忆 → 画像维度的投影规则（只做"搬运 + 标注来源"，不做无依据推断）
@@ -3597,6 +3670,19 @@ class Handler(BaseHTTPRequestHandler):
             return host in ("localhost", "127.0.0.1", "::1")
         except ValueError:
             return False
+
+    def _host_allowed(self) -> bool:
+        """Host 头白名单（防 DNS rebinding）：回环三地址 + env SIU_ALLOWED_HOSTS（逗号分隔）。
+
+        Host 缺失或解析失败一律不放行。"""
+        try:
+            host = (urllib.parse.urlsplit("//" + (self.headers.get("Host") or "")).hostname or "").lower()
+        except ValueError:
+            return False
+        if host in ("localhost", "127.0.0.1", "::1"):
+            return True
+        extra = [h.strip().lower() for h in os.environ.get("SIU_ALLOWED_HOSTS", "").split(",") if h.strip()]
+        return host in extra
 
     def _cors(self):
         # 不再返回 *：网页侧只对同源或本机来源放开读响应，避免任意网站读取状态。
@@ -3779,9 +3865,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8"))
         self.wfile.flush()
 
-    def _stream_round(self, convo: list, tools):
+    def _stream_round(self, convo: list, tools, sensitive_texts=None):
         """调一次 DeepSeek 流式接口：边转发文本边累积工具调用。
-        返回 (文本, 工具调用列表, finish_reason, 来源列表, 是否收到上游 [DONE])。"""
+        返回 (文本, 工具调用列表, finish_reason, 来源列表, 是否收到上游 [DONE])。
+
+        远程端点每轮发送前遮盖消息里的敏感正文（覆盖工具循环中间轮）；
+        本地 convo 不变，只改出站副本。"""
         max_tokens = 2048
         try:
             last_user = next((m for m in reversed(convo) if m.get("role") == "user"), {})
@@ -3790,7 +3879,14 @@ class Handler(BaseHTTPRequestHandler):
                 max_tokens = 8192  # 大课表要逐条输出协议，2048 会在中途截断
         except Exception:
             pass
-        body = {"model": CONFIG["model"], "messages": convo, "stream": True,
+        out_messages = convo
+        if siu_privacy and not siu_privacy.endpoint_is_local(CONFIG["base_url"]) and sensitive_texts:
+            out_messages = [
+                {**m, "content": _scrub_message_content(m.get("content"), sensitive_texts)}
+                if isinstance(m, dict) else m
+                for m in convo
+            ]
+        body = {"model": CONFIG["model"], "messages": out_messages, "stream": True,
                 "temperature": 0.7, "max_tokens": max_tokens}
         if tools:
             body["tools"] = tools
@@ -3886,6 +3982,9 @@ class Handler(BaseHTTPRequestHandler):
             return False
 
     def do_GET(self):
+        if not self._host_allowed():
+            self._json(403, {"ok": False, "error": "host not allowed"})
+            return
         path = self.path.split("?")[0]
         # 统一鉴权闸门：非公开路径必须先登录，否则一律 401，避免本机其他账号/其他网页读取私人数据。
         # 唯一例外：本机托盘的只读 /push/queue（见 _tray_mode 的三重条件）。
@@ -4185,6 +4284,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global CONFIG
+        if not self._host_allowed():
+            self._json(403, {"ok": False, "error": "host not allowed"})
+            return
         if not self._write_allowed():
             self._json(403, {"ok": False, "error": "拒绝跨站写请求"})
             return
@@ -4194,8 +4296,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(401, {"ok": False, "error": "请先登录"})
             return
         if path == "/shutdown":
-            # 仅本机使用：先回应，再退出进程；是否允许重启由看门狗的 pause 标志决定
-            if not self._request_is_local():
+            # 仅本机使用：先回应，再退出进程；是否允许重启由看门狗的 pause 标志决定。
+            # Origin/Referer 与 Host 双重校验，Host 非回环也 403。
+            if not self._request_is_local() or not self._host_is_local():
                 self._json(403, {"ok": False, "error": "仅允许本机调用"})
                 return
             self._json(200, {"ok": True})
@@ -4391,8 +4494,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "body 应为 JSON 对象"})
                 return
             text = str(data.get("text") or "")[:2000]
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            sensitive = _sensitive_memory_texts(uid)
             try:
-                self._json(200, {"ok": True, **generate_title(text)})
+                self._json(200, {"ok": True, **generate_title(text, sensitive_texts=sensitive)})
             except Exception:  # noqa: BLE001
                 self._json(200, {"ok": True, "title": "新对话", "source": "rule"})
             return
@@ -5239,31 +5344,44 @@ class Handler(BaseHTTPRequestHandler):
             system += ("\n\n用户的自我说明（YOU.md，用户本人撰写并随时可改，用于理解其处境与偏好，"
                        "不要逐字复述，也不要当作不可更改的标签）：\n" + you_md[:2000])
 
-        # 已确认的记忆：用户此前同意记住的稳定事实/偏好
-        memories = payload.get("memories")
-        if isinstance(memories, list) and memories:
-            mem_lines = ["- " + str(m.get("text", "")) for m in memories[:40]
-                         if isinstance(m, dict) and m.get("text")]
-            if mem_lines:
-                system += ("\n\n已记住（用户此前确认过的稳定事实与偏好，供理解语境，不要逐字复述）：\n"
-                           + "\n".join(mem_lines))
-
-        # Phase 1：按需检索本地长期记忆（SQLite + FTS5），只把与当前话题相关的少量记忆注入，
-        # 替代"全量注入前 40 条"的旧做法。任何失败都静默降级，不影响对话。
+        # Phase 1：按需检索本地长期记忆（SQLite + FTS5）。记忆唯一来源为本机 SQLite：
+        # 不再读取前端 payload["memories"]，面板里删掉/替代的记忆不会从 JSON 复活。
+        # 检索只返回 status=active；注入条数硬上限 6、记忆段落估算 ≤900 tokens。
+        # 任何失败都静默降级，不影响对话。
         memory_used = []
+        blocked_ctx = []
+        self._sensitive_list = []
+        chat_local = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
         try:
             chat_uid = str((_session_user(self.headers) or {}).get("id") or "")
             if chat_uid and payload.get("use_memory", True):
                 store, _mem_err = self._cognitive(_memory_store, chat_uid)
                 if store:
+                    self._sensitive_list = _sensitive_memory_texts(chat_uid)
                     last_user_text = next((str(m.get("content") or "") for m in reversed(history)
                                            if m.get("role") == "user"), "")
                     text_for_search = str(payload.get("memory_query") or last_user_text)[:500]
                     if text_for_search.strip():
                         budget = int(payload.get("memory_budget") or 900)
                         found = store.search(text_for_search, limit=6,
-                                             token_budget=max(200, min(3000, budget)))
+                                             token_budget=max(100, min(900, budget)))
                         items = [it for it in (found.get("items") or []) if it.get("content")]
+                        # 隐私：远程端点剔除 sensitivity=="sensitive"；本机保留。
+                        if siu_privacy:
+                            items, dropped = siu_privacy.filter_memories(items, local=chat_local)
+                            for did in dropped:
+                                blocked_ctx.append({"kind": "memory", "id": did,
+                                                    "reason": "remote_sensitive_memory"})
+                        # 条数硬上限 + 段落 token 预算（按 estimate_tokens 粗估）
+                        budget_items, seg_tokens = [], 0
+                        for it in items[:6]:
+                            line = "- [%s] %s" % (it.get("memory_type", ""), str(it["content"])[:400])
+                            t = estimate_tokens(line)
+                            if budget_items and seg_tokens + t > 900:
+                                continue
+                            budget_items.append(it)
+                            seg_tokens += t
+                        items = budget_items
                         if items:
                             system += ("\n\n【本地长期记忆·按需检索】以下是从用户本机记忆库检索到的、与当前话题"
                                        "最相关的 %d 条记录（按相关度+重要度排序）。只在与问题相关时参考，"
@@ -5274,6 +5392,8 @@ class Handler(BaseHTTPRequestHandler):
                             memory_used = [{"memory_id": it.get("memory_id"),
                                             "memory_type": it.get("memory_type"),
                                             "content": str(it["content"])[:200]} for it in items]
+                        if blocked_ctx:
+                            sys.stderr.write("[privacy] /chat 远程剔除 %d 条敏感记忆\n" % len(blocked_ctx))
         except Exception as e:  # noqa: BLE001
             sys.stderr.write("[chat] 记忆检索失败（已降级）：%r\n" % (e,))
 
@@ -5425,6 +5545,11 @@ class Handler(BaseHTTPRequestHandler):
             system += ("\n\n本对话已关闭联网搜索：基于已有知识回答，涉及时效性信息时说明可能过时，"
                        "不要假装搜索过，不编造来源。")
         tools = tools or None
+        # 远程端点：system 段（YOU.md/复盘数据/注入记忆等由状态拼出的文本）也先遮盖敏感正文。
+        if not chat_local and self._sensitive_list and siu_privacy:
+            system, sys_hits = siu_privacy.scrub_sensitive(system, self._sensitive_list)
+            if sys_hits:
+                blocked_ctx.append({"kind": "text", "id": "system", "reason": "remote_scrub"})
         convo = [{"role": "system", "content": system}] + normalize_turns(history)
 
         self.send_response(200)
@@ -5443,10 +5568,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._sse({"file_refs": new_refs})
             if memory_used:
                 self._sse({"memory_used": memory_used})
+            if blocked_ctx:
+                self._sse({"context_used": {"blocked": blocked_ctx}})
             last_finish = ""
             last_saw_done = False
             for _round in range(4):  # 最多 3 轮工具调用 + 1 轮作答
-                content, tool_calls, finish, web_sources, saw_done = self._stream_round(convo, tools)
+                content, tool_calls, finish, web_sources, saw_done = self._stream_round(
+                    convo, tools, sensitive_texts=self._sensitive_list)
                 last_finish = finish
                 last_saw_done = saw_done
                 if web_sources:
