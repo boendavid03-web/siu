@@ -137,5 +137,7 @@ GitHub Actions（windows-latest, Python 3.10）在 `2fb9852` 上即已失败。�
 ## 10. 交付
 
 - 分支：`feature/siu-2.1.1-privacy-hardening`
-- 代码提交：见 GitHub 分支顶端
+- 关键提交：`5b3a7e8`（来源策略与测试）→ `f5cb729`（文档与 CI 编码）→ `9afcd0a`（`/chat` 中文日期去 `strftime`）→ `e334cd1`（CI 记录，主分支顶端）
+- 已 fast-forward 合并：`develop`、`main` 均为 `e334cd1`
+- 通过运行：https://github.com/boendavid03-web/siu/actions/runs/47160303222（`e334cd1`）
 - 本报告：`docs/SIU_2_1_1_PRIVACY_AUDIT.md`
