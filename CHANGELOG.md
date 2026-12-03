@@ -2,6 +2,36 @@
 
 格式：`日期 | 版本 | 范围 | 变更`。每条变更注明【实测】/【静态】/【未验证】。
 
+## 2026-12-04 ｜ v2.2 ｜ Active User Understanding（主动用户理解）
+
+### 认知缺口
+- 新增 `siu_understanding/gaps.py`：七类缺口（missing/uncertain/stale/conflict/changing/unfinished/unexplored），写入 `understanding_gaps`；唯一 open 索引避免重复堆积；尊重画像否认与禁止推断。
+- 缺口证据保留真实 memory_id / entry_id；`changing` 只写成待确认假设。
+
+### 受控问题生成
+- 新增 `question_generator.py`：Context Core 授权条目 + Schema/长度/枚举/证据真实性/权限/主题/重复校验；LLM 异常、畸形 JSON、预算耗尽、全被拒均降级到规则。
+- `siu_understanding/service.py` 负责预算、冷却、指纹缓存、生成后二次权限/否认/静音过滤；重复刷新不重复调用模型。
+  - 【实测】`tests/test_understanding_core.py` 23 例；`tests/test_understanding_http.py` 5 例（真实 HTTP + 假模型出站捕获）。
+
+### 回答理解与画像
+- 新增 `answer_extractor.py`：结构化提取记忆/画像/缺口/冲突/追问；不确定表达强制 `explicit=false`；`auto_save=false` 不写记忆/画像，`require_confirm=true` 先待确认。
+- `UserModelStore.upsert` 保护已确认事实不被未确认推断覆盖；回答写入用 `external_id` 幂等，并发 claim 防重复。
+  - 【实测】T03/T05/T06/T16/T19/T21；全量 176 tests OK。
+
+### 反馈与投递
+- 新增 `feedback.py`：六类反馈、主题偏置、7/14 天冷却、可关闭；仅影响候选排序。
+- `siu_proactive.py` 新增 `add_candidates/get_question/recent_questions/claim_answer/release_answer/set_extraction/mark_answered`，新列 `gap_id,parent_qid,generated_by,expires_at,extraction,feedback,delivered_at,evidence_ids`；`select_next` 统一复核过期/权限/主题/冷却，重复展示不重复占配额。
+  - 【实测】T08/T09/T10/T11/T12/T15/T17/T22。
+
+### 前端
+- 主动提问中心：概览、为什么问、证据条数/来源、模型/规则/追问徽标、六类反馈、2.2 设置。
+- AI 眼中的我：最近新增/待更新、尚待确认、纠正、还需了解。
+  - 【实测】Chromium E2E 8/8；2.1 E2E 26/26 无回归。
+
+### 文档
+- 新增 `docs/SIU_2_2_ACTIVE_UNDERSTANDING_DESIGN.md`、`docs/SIU_2_2_EVALUATION_REPORT.md`、`docs/SIU_2_2_RELEASE_REPORT.md`，更新 `docs/SIU_GPT_HANDOFF_LATEST.md`。
+- 【未验证】真实模型语义评测未执行；真实 8787 实例未停/未写/未迁移；远端 CI 尚未触发。
+
 ## 2026-12-04 ｜ v2.1.1 ｜ 隐私闭环加固
 
 ### 来源权限
