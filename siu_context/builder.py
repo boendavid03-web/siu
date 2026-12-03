@@ -40,15 +40,19 @@ class Block:
     tokens: int
     why: str
     priority: int      # 越小越先保留
+    meta: Dict[str, Any] = field(default_factory=dict)  # 结构化补充（如记忆类型/正文摘要）
 
     def as_dict(self) -> Dict[str, Any]:
-        return {
+        out = {
             "kind": self.kind,
             "id": self.id,
             "source": self.source,
             "why": self.why,
             "tokens": self.tokens,
         }
+        if self.meta:
+            out["meta"] = dict(self.meta)
+        return out
 
 
 @dataclass
@@ -133,6 +137,19 @@ def _trim_to_budget(candidates: List[Block], per_kind_budget: Dict[str, int]) ->
     for b in sorted(candidates, key=lambda x: (x.priority, x.tokens)):
         cap = per_kind_budget.get(b.kind)
         if cap is not None and used.get(b.kind, 0) + b.tokens > cap:
+            # 该类还没有任何块、且预算放得下一条精简版时，宁可截短也保留 1 条，
+            # 避免"预算调小 → 一条记忆都进不去"。
+            remaining = cap - used.get(b.kind, 0)
+            if used.get(b.kind, 0) == 0 and remaining >= 40:
+                text = b.text
+                while text and estimate_tokens(text + "…") > remaining:
+                    text = text[:-10]
+                if text:
+                    b.text = text + "…"
+                    b.tokens = estimate_tokens(b.text)
+                    used[b.kind] = b.tokens
+                    kept.append(b)
+                continue
             continue
         used[b.kind] = used.get(b.kind, 0) + b.tokens
         kept.append(b)
@@ -204,7 +221,10 @@ def build_context(
             why += "；重要度 %.1f" % float(it.get("importance") or 0.5)
             blocks.append(Block("memory", mid, "sqlite",
                                 "- [%s] %s" % (it.get("memory_type") or "", text),
-                                estimate_tokens(text), why, 10 + idx))
+                                estimate_tokens(text), why, 10 + idx,
+                                meta={"memory_type": it.get("memory_type") or "",
+                                      "content": text[:200],
+                                      "importance": float(it.get("importance") or 0.5)}))
 
     # ---------- 画像 ----------
     profile_items: List[Dict[str, Any]] = []
@@ -233,7 +253,8 @@ def build_context(
             blocks.append(Block("profile", p["entry_id"] or p["dim"], "profile", p["line"],
                                 estimate_tokens(p["line"]),
                                 "维度 %s；%s" % (p["dim"], "已确认" if p["confirmed"] else "推断"),
-                                100 + _PROFILE_PRIORITY.index(p["dim"]) * 5 + i))
+                                100 + _PROFILE_PRIORITY.index(p["dim"]) * 5 + i,
+                                meta={"dim": p["dim"], "confirmed": p["confirmed"]}))
 
     # ---------- 课表 ----------
     schedule = payload.get("schedule")
@@ -269,7 +290,8 @@ def build_context(
                 continue
             line = "- %s %s %s" % (when, act, val)
             blocks.append(Block("timeline", str(e.get("hist_id") or e.get("entry_id") or i), "profile",
-                                line, estimate_tokens(line), "近 7 天画像变更", 400 + i))
+                                line, estimate_tokens(line), "近 7 天画像变更", 400 + i,
+                                meta={"when": when, "action": act}))
 
     # ---------- 预算：总量 + 分类 ----------
     per_kind = {"memory": budget.memory, "profile": budget.profile,

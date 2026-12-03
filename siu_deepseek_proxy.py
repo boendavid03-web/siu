@@ -52,6 +52,12 @@ try:
 except Exception:  # noqa: BLE001
     siu_privacy = None
 
+# 上下文核心（B 阶段）。纯计算 builder；缺失时 /chat 回退到内置的简化拼接。
+try:
+    import siu_context
+except Exception:  # noqa: BLE001
+    siu_context = None
+
 STATE_PATH = Path(__file__).resolve().parent / "siu_state.json"
 AUTH_PATH = Path(__file__).resolve().parent / "siu_auth.json"
 INVITES_PATH = Path(__file__).resolve().parent / "siu_invites.json"
@@ -3596,6 +3602,20 @@ def _sensitive_memory_texts(user_id: str) -> list:
         return []
 
 
+class _ContextPrivacy:
+    """给 siu_context.build_context 的隐私策略：只按 sensitivity 判定。
+
+    远程端点剔除 sensitivity=="sensitive"；本机（回环）全部放行。
+    与 siu_privacy.filter_memories 的口径保持一致。
+    """
+
+    @staticmethod
+    def allows(item: dict, *, local: bool) -> bool:
+        if local:
+            return True
+        return str((item or {}).get("sensitivity") or "normal") != "sensitive"
+
+
 MEMORY_TYPES = ("semantic", "episodic", "preference", "goal", "task", "reflection", "interaction")
 
 # 记忆 → 画像维度的投影规则（只做"搬运 + 标注来源"，不做无依据推断）
@@ -3782,6 +3802,48 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             sys.stderr.write("[cognitive] 初始化失败：%r\n" % (e,))
             return None, "认知层初始化失败：%s" % str(e)[:120]
+
+    def _build_context(self, payload, messages):
+        """统一的上下文构建入口：/chat 与 /context/preview 共用。
+
+        返回 {"system_extra", "context_used", "memory_used", "blocked", "local_model"}；
+        任何异常都降级为不带上下文，绝不让对话失败。
+        """
+        result = {"system_extra": "", "context_used": {}, "memory_used": [],
+                  "blocked": [], "local_model": True}
+        self._sensitive_list = []
+        local_model = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
+        result["local_model"] = bool(local_model)
+        try:
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store = profile = None
+            if uid:
+                store, _mem_err = self._cognitive(_memory_store, uid)
+                profile, _prof_err = self._cognitive(_user_model_store, uid)
+                self._sensitive_list = _sensitive_memory_texts(uid)
+            if siu_context is None:
+                return result
+            ctx = siu_context.build_context(
+                {**payload, "messages": messages},
+                store=store, profile=profile, local_model=local_model,
+                privacy=_ContextPrivacy())
+            result["system_extra"] = ctx.system_extra or ""
+            result["context_used"] = ctx.context_used or {}
+            result["blocked"] = list(ctx.blocked or [])
+            for b in ctx.blocks:
+                if b.kind != "memory":
+                    continue
+                meta = b.meta if isinstance(getattr(b, "meta", None), dict) else {}
+                result["memory_used"].append({
+                    "memory_id": b.id,
+                    "memory_type": meta.get("memory_type") or "",
+                    "content": str(meta.get("content") or "")[:200],
+                })
+            if result["blocked"]:
+                sys.stderr.write("[privacy] /chat 远程剔除 %d 条敏感记忆\n" % len(result["blocked"]))
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[chat] 上下文构建失败（已降级）：%r\n" % (e,))
+        return result
 
     def _serve_avatar(self, rel: str):
         """提供 avatars 目录下的头像图片；拒绝目录穿越与非白名单类型。"""
@@ -4145,6 +4207,45 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "status": RAIN_QR["status"], "qr": RAIN_QR["qr"],
                              "message": RAIN_QR["message"], "user": RAIN_QR["user"],
                              "logged_in": bool(_rain_session())})
+
+        # ---------- 上下文核心（Phase 2.1）----------
+        elif path == "/context/sources":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            local_model = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
+            budget = {"total": 3000, "memory": 900, "profile": 300, "schedule": 400,
+                      "interest": 200, "timeline": 200, "max_memories": 6}
+            sources = []
+            store, err = self._cognitive(_memory_store, uid)
+            if store:
+                stats = store.stats() or {}
+                sources.append({"kind": "memory", "source": "sqlite", "available": True,
+                                "count": int(stats.get("total") or 0),
+                                "active": int((stats.get("by_status") or {}).get("active") or 0),
+                                "sensitive_active": len(_sensitive_memory_texts(uid)),
+                                "by_type": stats.get("by_type") or {},
+                                "db_bytes": int(stats.get("db_bytes") or 0)})
+            else:
+                sources.append({"kind": "memory", "source": "sqlite", "available": False,
+                                "error": err})
+            profile, perr = self._cognitive(_user_model_store, uid)
+            if profile:
+                try:
+                    snap = profile.snapshot() or {}
+                except Exception:  # noqa: BLE001
+                    snap = {}
+                dims = snap.get("dimensions") or {}
+                sources.append({"kind": "profile", "source": "profile", "available": True,
+                                "count": sum(len(v or []) for v in dims.values()),
+                                "by_dim": {k: len(v or []) for k, v in dims.items()}})
+            else:
+                sources.append({"kind": "profile", "source": "profile", "available": False,
+                                "error": perr})
+            sources.append({"kind": "schedule", "source": "state", "available": True,
+                            "note": "由前端在 /chat 请求体里提供（payload.schedule）"})
+            sources.append({"kind": "interest", "source": "state", "available": True,
+                            "note": "由前端在 /chat 请求体里提供（payload.interests）"})
+            self._json(200, {"ok": True, "local_model": bool(local_model), "budget": budget,
+                             "sources": sources})
 
         # ---------- 个人记忆（Phase 1）----------
         elif path == "/memory/list":
@@ -5306,6 +5407,29 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "error": "not found"})
             return
 
+        if path == "/context/preview":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length > 2 * 1024 * 1024:
+                    raise ValueError("payload too large")
+                data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if not isinstance(data, dict):
+                    raise ValueError("body must be a JSON object")
+            except (ValueError, json.JSONDecodeError) as e:
+                self._json(400, {"ok": False, "error": "请求体应为 JSON 对象：%s" % str(e)[:80]})
+                return
+            messages = data.get("messages") or []
+            if not isinstance(messages, list):
+                self._json(400, {"ok": False, "error": "messages 必须是数组"})
+                return
+            built = self._build_context(data, messages)
+            self._json(200, {"ok": True,
+                             "local_model": built["local_model"],
+                             "system_extra": built["system_extra"],
+                             "context_used": built["context_used"],
+                             "memory_used": built["memory_used"]})
+            return
+
         if path != "/chat":
             self._json(404, {"error": "not found"})
             return
@@ -5344,66 +5468,19 @@ class Handler(BaseHTTPRequestHandler):
             system += ("\n\n用户的自我说明（YOU.md，用户本人撰写并随时可改，用于理解其处境与偏好，"
                        "不要逐字复述，也不要当作不可更改的标签）：\n" + you_md[:2000])
 
-        # Phase 1：按需检索本地长期记忆（SQLite + FTS5）。记忆唯一来源为本机 SQLite：
-        # 不再读取前端 payload["memories"]，面板里删掉/替代的记忆不会从 JSON 复活。
-        # 检索只返回 status=active；注入条数硬上限 6、记忆段落估算 ≤900 tokens。
-        # 任何失败都静默降级，不影响对话。
-        memory_used = []
-        blocked_ctx = []
-        self._sensitive_list = []
-        chat_local = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
-        try:
-            chat_uid = str((_session_user(self.headers) or {}).get("id") or "")
-            if chat_uid and payload.get("use_memory", True):
-                store, _mem_err = self._cognitive(_memory_store, chat_uid)
-                if store:
-                    self._sensitive_list = _sensitive_memory_texts(chat_uid)
-                    last_user_text = next((str(m.get("content") or "") for m in reversed(history)
-                                           if m.get("role") == "user"), "")
-                    text_for_search = str(payload.get("memory_query") or last_user_text)[:500]
-                    if text_for_search.strip():
-                        budget = int(payload.get("memory_budget") or 900)
-                        found = store.search(text_for_search, limit=6,
-                                             token_budget=max(100, min(900, budget)))
-                        items = [it for it in (found.get("items") or []) if it.get("content")]
-                        # 隐私：远程端点剔除 sensitivity=="sensitive"；本机保留。
-                        if siu_privacy:
-                            items, dropped = siu_privacy.filter_memories(items, local=chat_local)
-                            for did in dropped:
-                                blocked_ctx.append({"kind": "memory", "id": did,
-                                                    "reason": "remote_sensitive_memory"})
-                        # 条数硬上限 + 段落 token 预算（按 estimate_tokens 粗估）
-                        budget_items, seg_tokens = [], 0
-                        for it in items[:6]:
-                            line = "- [%s] %s" % (it.get("memory_type", ""), str(it["content"])[:400])
-                            t = estimate_tokens(line)
-                            if budget_items and seg_tokens + t > 900:
-                                continue
-                            budget_items.append(it)
-                            seg_tokens += t
-                        items = budget_items
-                        if items:
-                            system += ("\n\n【本地长期记忆·按需检索】以下是从用户本机记忆库检索到的、与当前话题"
-                                       "最相关的 %d 条记录（按相关度+重要度排序）。只在与问题相关时参考，"
-                                       "不要逐字复述，不要编造记忆里没有的内容；与用户当前说法冲突时以用户当前说法为准：\n"
-                                       % len(items)
-                                       + "\n".join("- [%s] %s" % (it.get("memory_type", ""), str(it["content"])[:400])
-                                                   for it in items))
-                            memory_used = [{"memory_id": it.get("memory_id"),
-                                            "memory_type": it.get("memory_type"),
-                                            "content": str(it["content"])[:200]} for it in items]
-                        if blocked_ctx:
-                            sys.stderr.write("[privacy] /chat 远程剔除 %d 条敏感记忆\n" % len(blocked_ctx))
-        except Exception as e:  # noqa: BLE001
-            sys.stderr.write("[chat] 记忆检索失败（已降级）：%r\n" % (e,))
+        # Phase 2.1 Context Core：记忆/画像/课表/兴趣/最近变化统一由 siu_context 构建。
+        # 记忆唯一来源为本机 SQLite（不再读前端 payload["memories"]，删掉不会复活）；
+        # builder 负责 6 条 / 900 token 上限、隐私剔除与来源记账。任何失败都降级为空，
+        # 不影响对话本身。
+        built = self._build_context(payload, messages)
+        system += built["system_extra"]
+        memory_used = built["memory_used"]
+        blocked_ctx = built["blocked"]
+        ctx_used = built["context_used"]
+        chat_local = built["local_model"]
 
-        # 兴趣档案与推送设置：供模型了解已有兴趣、避免重复建档
-        interests = payload.get("interests")
-        if isinstance(interests, list) and interests:
-            it_lines = ["- " + str(it.get("topic", "")) + ("：" + "、".join(str(d) for d in it.get("details", [])) if it.get("details") else "")
-                        for it in interests[:30] if isinstance(it, dict) and it.get("topic")]
-            if it_lines:
-                system += "\n\n已建立的兴趣档案（细化项已确认，不要重复建档）：\n" + "\n".join(it_lines)
+        # 兴趣档案与推送设置：只保留"推送配置"这类 builder 不接管的运行时信息；
+        # 兴趣条目已由 builder 的 interest 块处理，这里不再重复注入。
         push_cfg = payload.get("push_cfg")
         if isinstance(push_cfg, dict) and push_cfg.get("enabled"):
             system += "\n\n当前推送设置：频率 %s，时间 %s。到点会生成一条推送，页面关着也会入队，下次打开页面时出现在对应对话；页面开着只跳过系统通知，仍会入队。" % (
@@ -5424,14 +5501,7 @@ class Handler(BaseHTTPRequestHandler):
         # 人格（只影响表达，不参与协议）
         system += persona_section(payload)
 
-        # 课表记忆
-        schedule = payload.get("schedule")
-        if isinstance(schedule, list) and schedule:
-            sc_lines = ["- %s %s %s%s" % (s.get("day", ""), s.get("time", ""), s.get("course", ""),
-                        ("（" + s.get("room", "") + "）" if s.get("room") else ""))
-                        for s in schedule[:40] if isinstance(s, dict) and s.get("course")]
-            if sc_lines:
-                system += "\n\n用户课表（已记忆，供课前提醒/课件归类/作业关联参考）：\n" + "\n".join(sc_lines)
+        # 课表已由 siu_context 的 schedule 块注入（含 400 token 预算），此处不再重复拼接。
 
         # 账本概况
         expenses = payload.get("expenses")
@@ -5551,6 +5621,8 @@ class Handler(BaseHTTPRequestHandler):
             if sys_hits:
                 blocked_ctx.append({"kind": "text", "id": "system", "reason": "remote_scrub"})
         convo = [{"role": "system", "content": system}] + normalize_turns(history)
+        # 静态 system（人格/协议/工具说明等）的 token 估算：与上下文块一起构成完整账本。
+        sys_tokens = estimate_tokens(system)
 
         self.send_response(200)
         self._cors()
@@ -5568,7 +5640,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._sse({"file_refs": new_refs})
             if memory_used:
                 self._sse({"memory_used": memory_used})
-            if blocked_ctx:
+            if ctx_used:
+                used = dict(ctx_used)
+                toks = dict(used.get("tokens") or {})
+                toks["system"] = sys_tokens
+                toks["grand_total"] = int(toks.get("total") or 0) + sys_tokens
+                used["tokens"] = toks
+                used["blocked"] = list(blocked_ctx)
+                self._sse({"context_used": used})
+            elif blocked_ctx:
                 self._sse({"context_used": {"blocked": blocked_ctx}})
             last_finish = ""
             last_saw_done = False
