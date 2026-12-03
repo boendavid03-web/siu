@@ -3191,23 +3191,52 @@ h1, h2, h3, p, strong, small, li,
   function privacyAllowsType(mtype) {
     return privacyPrefs.blockTypes.indexOf(String(mtype || '')) < 0;
   }
+  // localStorage.excluded 只在后端缺少 /memory/usage 时作为兼容提示；
+  // 2.1 起「是否参与模型上下文」以记忆自身的 usage_enabled 字段为准。
   function privacyIsExcluded(mid) {
     return privacyPrefs.excluded.indexOf(String(mid || '')) >= 0;
   }
+  const ALL_MEM_TYPES = ['semantic', 'episodic', 'preference', 'goal', 'task', 'reflection', 'interaction'];
+  // 后端 /privacy/settings 的本地镜像（只用于展示「已持久化」，不直接当权限用）
+  const privacyServer = { loaded: false, settings: null, runtime: null, error: '' };
+  function privacyApplyServerSettings(s) {
+    if (!s || typeof s !== 'object') return;
+    privacyServer.settings = s;
+    privacyServer.loaded = true;
+    if (typeof s.allow_memory === 'boolean') privacyPrefs.paused = !s.allow_memory;
+    if (Array.isArray(s.allowed_memory_types)) {
+      privacyPrefs.blockTypes = ALL_MEM_TYPES.filter(function (t) { return s.allowed_memory_types.indexOf(t) < 0; });
+    }
+    savePrivacyPrefs();
+  }
+  // 只表达「前端希望必须成立」的下限；服务器仍可进一步收紧，不会被前端放大
+  function privacySettingsPayload() {
+    const allowed = ALL_MEM_TYPES.filter(privacyAllowsType);
+    const policy = privacyPrefs.policy;
+    const remote = policy === 'sensitive' ? ['normal'] : ['normal', 'private'];
+    const local = ['normal', 'private', 'sensitive'];
+    return {
+      allow_memory: !privacyPrefs.paused,
+      allowed_memory_types: allowed,
+      remote_sensitivity: remote,
+      local_sensitivity: local
+    };
+  }
   // 本轮对话要带上的个人上下文（/chat 请求字段的唯一出口）
+  // memory_types 语义（2.1）：undefined=未配置（全类型），[]=不检索任何类型。
   function privacyChatContext() {
     if (privacyPrefs.paused) {
       // 暂停个人上下文：记忆、兴趣、YOU.md 一律不发
-      return { use_memory: false, memory_types: undefined, interests: undefined, you_md: undefined };
+      return { use_memory: false, memory_types: [], interests: undefined, you_md: undefined };
     }
-    const allTypes = ['semantic', 'episodic', 'preference', 'goal', 'task', 'reflection', 'interaction'];
-    const allowed = allTypes.filter(privacyAllowsType);
+    const allowed = ALL_MEM_TYPES.filter(privacyAllowsType);
     const blockAll = allowed.length === 0;
     return {
       use_memory: !blockAll,
+      // 一条都不允许时也必须发 []（不能发 undefined，否则后端会按「未配置=全类型」处理）
       memory_types: privacyPrefs.blockTypes.length ? allowed : undefined,
       interests: interests.length ? interests.map(function (it) { return { topic: it.topic, details: it.details }; }) : undefined,
-      you_md: privacyPrefs.paused ? undefined : (youMd || undefined)
+      you_md: (youMd || undefined)
     };
   }
   // 本轮实际用到的上下文（由 /chat 流式回传记录，供隐私面板展示）
@@ -4154,26 +4183,39 @@ h1, h2, h3, p, strong, small, li,
    * 每条都可点，跳到对应的记忆条目 / 画像条目。
    * ------------------------------------------------------- */
   const CTX_KIND_LABELS = { memory: '记忆', profile: '画像', task: '任务', timeline: '时间线', context: '上下文' };
+  const CTX_TYPE_TO_KIND = { memory: 'memory', profile: 'profile', task: 'task', timeline: 'timeline', schedule: 'timeline', interest: 'profile' };
+
+  function _ctxKindOf(it, fallback) {
+    const t = String((it && (it.type || it.kind)) || fallback || '');
+    return CTX_KIND_LABELS[t] ? t : (CTX_TYPE_TO_KIND[t] || 'context');
+  }
 
   function _ctxNormalize(contextUsed, memoryUsed) {
     const groups = [];
     const push = function (kind, it) {
       groups.push({
         kind: kind,
-        id: String(it.memory_id || it.entry_id || it.id || ''),
+        id: String(it.id || it.memory_id || it.entry_id || ''),
         label: String(it.label || it.content || it.value || it.title || '').slice(0, 200),
         meta: String(it.meta || it.memory_type || it.dimension || ''),
         reason: String(it.reason || it.why || ''),
-        q: String(it.content || it.value || it.label || '').slice(0, 40)
+        source: String(it.source || ''),
+        confirmed: it.confirmed === true,
+        q: String(it.content || it.value || it.label || it.title || '').slice(0, 40)
       });
     };
-    let used = null;
     if (contextUsed && typeof contextUsed === 'object') {
       if (Array.isArray(contextUsed)) {
-        used = contextUsed;
-        used.forEach(function (it) {
+        contextUsed.forEach(function (it) {
           if (!it || typeof it !== 'object') return;
-          push(CTX_KIND_LABELS[it.kind] ? it.kind : 'context', it);
+          push(_ctxKindOf(it), it);
+        });
+      } else if (Array.isArray(contextUsed.items)) {
+        // 2.1 新结构：items 已是真正进入 system 的上下文，只认它，
+        // 不再遍历 memory/profile/task/timeline 分组数组，避免重复计数。
+        contextUsed.items.forEach(function (it) {
+          if (!it || typeof it !== 'object') return;
+          push(_ctxKindOf(it), it);
         });
       } else {
         Object.keys(contextUsed).forEach(function (k) {
@@ -4192,6 +4234,31 @@ h1, h2, h3, p, strong, small, li,
     return groups;
   }
 
+  // dropped 只做计数展示：隐私/权限/预算三类，不展示正文
+  function _ctxDroppedSummary(contextUsed) {
+    const d = (contextUsed && typeof contextUsed === 'object' && !Array.isArray(contextUsed)) ? contextUsed.dropped : null;
+    if (!d) return '';
+    let privacy = 0, budget = 0, disabled = 0;
+    if (Array.isArray(d)) {
+      d.forEach(function (x) {
+        if (!x) return;
+        const r = String(x.reason || x.kind || '');
+        if (/privacy|sensitive|remote|denied/i.test(r)) privacy++;
+        else if (/budget|token/i.test(r)) budget++;
+        else disabled++;
+      });
+    } else if (typeof d === 'object') {
+      privacy = Number(d.privacy) || 0;
+      budget = Number(d.budget) || 0;
+      disabled = Number(d.disabled) || 0;
+    }
+    const parts = [];
+    if (privacy) parts.push(privacy + ' 条因隐私未发送');
+    if (disabled) parts.push(disabled + ' 条已禁止参与');
+    if (budget) parts.push(budget + ' 条超出预算');
+    return parts.join('，');
+  }
+
   // 必须定义在顶层作用域：/chat 渲染时会直接调用
   function memUsedChipHtml(list, contextUsed) {
     const groups = _ctxNormalize(contextUsed, list);
@@ -4200,6 +4267,7 @@ h1, h2, h3, p, strong, small, li,
     groups.forEach(function (g) { (byKind[g.kind] = byKind[g.kind] || []).push(g); });
     const kinds = Object.keys(byKind);
     const summary = kinds.map(function (k) { return byKind[k].length + ' 条' + CTX_KIND_LABELS[k]; }).join(' · ');
+    const dropped = _ctxDroppedSummary(contextUsed);
     const body = kinds.map(function (k) {
       const items = byKind[k].map(function (g) {
         return '<li><button type="button" class="siu-ctx-item" data-ctx-kind="' + escapeHtml(k) + '" data-ctx-id="' + escapeHtml(g.id) +
@@ -4210,8 +4278,9 @@ h1, h2, h3, p, strong, small, li,
       }).join('');
       return '<div class="siu-ctx-group"><div class="siu-ctx-kind">' + escapeHtml(CTX_KIND_LABELS[k]) + '（' + byKind[k].length + '）</div><ul>' + items + '</ul></div>';
     }).join('');
-    return '<div class="siu-mem-chip" data-ctx-source="' + (contextUsed ? 'context_used' : 'memory_used') + '">' +
+    return '<div class="siu-mem-chip" data-ctx-source="' + ((contextUsed && !Array.isArray(contextUsed) && Array.isArray(contextUsed.items)) ? 'context_used' : (contextUsed ? 'context_used' : 'memory_used')) + '">' +
       '<button class="siu-mem-chip-btn" type="button" data-pact="mem-chip-toggle">本轮参考 · ' + escapeHtml(summary) + '</button>' +
+      (dropped ? '<span class="siu-ctx-dropped" style="display:block;font-size:10.5px;color:var(--muted);margin-top:2px">' + escapeHtml(dropped) + '</span>' : '') +
       '<div class="siu-mem-chip-list" hidden>' + body + '</div></div>';
   }
 
@@ -9185,31 +9254,63 @@ h1, h2, h3, p, strong, small, li,
       } catch (e) { return false; }
     }
 
+    // 读取后端持久化隐私配置；失败不清空本地，只标记「未持久化」
+    function _pFetchPrivacySettings() {
+      return _pApiGet('/privacy/settings').then(function (j) {
+        const s = (j && j.settings) || j || {};
+        privacyApplyServerSettings(s);
+        privacyServer.error = '';
+        return s;
+      }).catch(function (err) {
+        privacyServer.loaded = false;
+        privacyServer.error = (err && err.message) || String(err);
+        return null;
+      });
+    }
+    // 部分更新：只提交前端确定要表达的下限，服务器可以更严格
+    function _pvPushSettings(patch) {
+      const body = Object.assign(privacySettingsPayload(), patch || {});
+      return _pApiPost('/privacy/settings', body).then(function (j) {
+        const s = (j && j.settings) || null;
+        if (s) privacyApplyServerSettings(s);
+        else { privacyServer.settings = body; privacyServer.loaded = true; }
+        privacyServer.error = '';
+        return s;
+      }).catch(function (err) {
+        privacyServer.error = (err && err.message) || String(err);
+        throw err;
+      });
+    }
+
     function loadPrivacyPanel() {
       const host = document.getElementById('privacyHost');
       if (!host) return;
       host.innerHTML = '<div class="siu-empty">正在读取本机运行状态…</div>';
       Promise.all([
+        _pFetchPrivacySettings(),
         _pApiGet('/health').catch(function (e) { return { ok: false, error: (e && e.message) || String(e) }; }),
         _pApiGet('/memory/stats').catch(function (e) { return { ok: false, error: (e && e.message) || String(e) }; }),
-        _pApiGet('/memory/list?status=active&limit=12').catch(function () { return { items: [] }; }),
-        _pApiGet('/memory/list?status=deleted&limit=12').catch(function () { return { items: [] }; })
+        _pApiGet('/memory/list?status=active&limit=60').catch(function () { return { items: [] }; }),
+        _pApiGet('/memory/list?status=deleted&limit=20').catch(function () { return { items: [] }; })
       ]).then(function (rs) {
-        _pRenderPrivacy(rs[0], rs[1], (rs[2] && rs[2].items) || [], (rs[3] && rs[3].items) || []);
+        _pRenderPrivacy(rs[1], rs[2], (rs[3] && rs[3].items) || [], (rs[4] && rs[4].items) || [], rs[0]);
       }).catch(function (err) { _pRenderErr(host, err.message || err, loadPrivacyPanel); });
     }
 
-    function _pRenderPrivacy(health, stats, items, deletedItems) {
+    function _pRenderPrivacy(health, stats, items, deletedItems, serverSettings) {
       const host = document.getElementById('privacyHost');
       if (!host) return;
       const h = health || {};
       const providerLabel = h.provider_label || h.provider || '未知';
       const baseUrl = h.base_url || '';
-      const local = baseUrl ? _inferLocal(baseUrl) : false;
-      const whereBadge = baseUrl
-        ? (local ? '<span class="siu-badge conf">本地推理</span>' : '<span class="siu-badge prio-m">远程推理</span>')
-        : '<span class="siu-badge prio-l">未连接</span>';
+      const rt = (h && h.runtime) || null;
+      const scope = rt && rt.scope ? String(rt.scope) : '';
+      const guessed = baseUrl ? _inferLocal(baseUrl) : false;
+      // 运行位置以后端 runtime.scope 为准；只有后端没给时才退回按地址猜
+      const scopeLabel = { local: '本地推理', remote: '远程推理', unknown: '位置未知（按远程处理）' }[scope] || (baseUrl ? (guessed ? '本地推理（按地址推测）' : '远程推理（按地址推测）') : '未连接');
+      const whereBadge = '<span class="siu-badge ' + (scope === 'local' || (!scope && guessed) ? 'conf' : (scope === 'unknown' ? 'prio-l' : 'prio-m')) + '">' + _pEsc(scopeLabel) + '</span>';
       const keyBadge = h.key_configured ? '<span class="siu-badge conf">密钥已配置</span>' : '<span class="siu-badge prio-h">未配置密钥</span>';
+      const runtimeNote = rt && rt.reason ? _pEsc(rt.reason) : '';
 
       const policySeg = Object.keys(POLICY_LABELS).map(function (k) {
         return '<button class="siu-seg ' + (privacyPrefs.policy === k ? 'on' : '') + '" data-pact="pv-policy" data-id="' + k + '">' + POLICY_LABELS[k] + '</button>';
@@ -9225,43 +9326,55 @@ h1, h2, h3, p, strong, small, li,
 
       const ctxMemory = lastContextUsed ? (_ctxNormalize(lastContextUsed, null).filter(function (g) { return g.kind === 'memory'; }).length) : ((lastMemoryUsed || []).length);
       const ctxProfile = lastContextUsed ? (_ctxNormalize(lastContextUsed, null).filter(function (g) { return g.kind === 'profile'; }).length) : 0;
+      const ctxDropped = _ctxDroppedSummary(lastContextUsed);
       const ctxLine = lastContextAt
-        ? ('上一次对话带上了 ' + ctxMemory + ' 条记忆、' + ctxProfile + ' 条画像（' + _pFmtTime(new Date(lastContextAt).toISOString()) + '）')
+        ? ('上一次对话带上了 ' + ctxMemory + ' 条记忆、' + ctxProfile + ' 条画像（' + _pFmtTime(new Date(lastContextAt).toISOString()) + '）' + (ctxDropped ? '；' + ctxDropped : ''))
         : '本次会话还没有对话，暂无可展示的上下文用量';
 
-      const activeRows = (items || []).filter(function (m) { return !privacyIsExcluded(m.memory_id); });
+      // 2.1：是否参与模型上下文看 usage_enabled / participates，不再看本地 excluded
+      const participates = function (m) {
+        if (typeof m.usage_enabled === 'boolean') return m.usage_enabled;
+        if (typeof m.participates === 'boolean') return m.participates;
+        return !privacyIsExcluded(m.memory_id); // 旧后端兼容
+      };
+      const activeRows = (items || []).filter(function (m) { return m.status !== 'deleted'; });
       const memRows = activeRows.length ? activeRows.map(function (m) {
-        return '<div class="siu-item-card" style="margin-bottom:6px"><div class="ic-head">' +
+        const on = participates(m);
+        return '<div class="siu-item-card" style="margin-bottom:6px" data-mem-usage-id="' + _pEsc(m.memory_id) + '" data-mem-usage-on="' + (on ? '1' : '0') + '"><div class="ic-head">' +
           '<span class="siu-badge type">' + _pEsc(MEM_TYPE_LABELS[m.memory_type] || m.memory_type || '其他') + '</span>' +
           '<span class="siu-badge' + (m.sensitivity === 'sensitive' ? ' prio-h' : (m.sensitivity === 'private' ? ' prio-m' : '')) + '">' + _pEsc(POLICY_LABELS[m.sensitivity] || '普通') + '</span>' +
+          (on ? '' : '<span class="siu-badge prio-l">不参与模型</span>') +
           '</div><div style="margin-top:6px;font-size:12.5px;line-height:1.6">' + _pEsc(String(m.content || '').slice(0, 90)) + '</div>' +
           '<div class="siu-item-actions">' +
-          '<button class="soft-button" data-pact="pv-exclude" data-id="' + _pEsc(m.memory_id) + '">永久不参与</button>' +
+          '<button class="soft-button" data-pact="pv-usage" data-id="' + _pEsc(m.memory_id) + '" data-enable="' + (on ? '0' : '1') + '">' + (on ? '禁止参与' : '恢复参与') + '</button>' +
           '<button class="soft-button" data-pact="pv-open-mem" data-id="' + _pEsc(m.memory_id) + '">去记忆页</button></div></div>';
       }).join('') : '<div class="siu-empty">暂无可管理的记忆条目</div>';
 
-      // 已被排除的条目单独列出来，保证「排除」可撤销（后端软删除 → /memory/restore 恢复）
-      const excludedList = (deletedItems || []).filter(function (m) { return privacyIsExcluded(m.memory_id); });
-      const excludedRows = excludedList.length ? ('<div style="margin-top:10px"><h4 style="font-size:12px;margin:0 0 6px;color:var(--text-soft)">已排除（' +
-        excludedList.length + ' 条，不参与检索与发送）</h4>' + excludedList.map(function (m) {
+      const deletedRows = (deletedItems || []).length ? ('<div style="margin-top:10px"><h4 style="font-size:12px;margin:0 0 6px;color:var(--text-soft)">已删除（' +
+        deletedItems.length + ' 条）</h4>' + deletedItems.map(function (m) {
           return '<div class="siu-item-card" style="margin-bottom:6px;opacity:.9"><div class="ic-head">' +
             '<span class="siu-badge type">' + _pEsc(MEM_TYPE_LABELS[m.memory_type] || m.memory_type || '其他') + '</span>' +
-            '<span class="siu-badge prio-l">不参与</span></div>' +
+            '<span class="siu-badge prio-l">已删除</span></div>' +
             '<div style="margin-top:6px;font-size:12.5px;line-height:1.6">' + _pEsc(String(m.content || '').slice(0, 90)) + '</div>' +
-            '<div class="siu-item-actions"><button class="soft-button" data-pact="pv-exclude" data-id="' + _pEsc(m.memory_id) + '">恢复参与</button></div></div>';
+            '<div class="siu-item-actions"><button class="soft-button" data-pact="pv-open-mem" data-id="' + _pEsc(m.memory_id) + '">去记忆页恢复</button></div></div>';
         }).join('') + '</div>') : '';
+
+      const persistLine = privacyServer.loaded
+        ? '<div style="font-size:11.5px;color:var(--muted);margin-top:6px">隐私设置已写入后端（/privacy/settings），刷新页面或换浏览器依然生效。</div>'
+        : '<div class="siu-errbar" style="margin-top:6px"><span>后端未提供 /privacy/settings，当前设置仅保存在本机 localStorage（' + _pEsc(privacyServer.error || '未知原因') + '）</span></div>';
 
       host.innerHTML =
         '<div class="siu-section"><h3>连接与推理位置</h3>' +
           '<div class="siu-settings-row"><div class="sr-main"><strong>' + _pEsc(providerLabel) + ' · ' + _pEsc(h.model || '未指定模型') + '</strong>' +
-            '<small>接口地址：' + _pEsc(baseUrl || '—') + '</small></div>' +
+            '<small>接口地址：' + _pEsc(baseUrl || '—') + (runtimeNote ? '；' + runtimeNote : '') + '</small></div>' +
             '<div style="display:flex;gap:6px;flex-wrap:wrap">' + whereBadge + keyBadge + '</div></div>' +
           (!h.ok ? '<div class="siu-errbar"><span>读取运行状态失败：' + _pEsc(h.error || '未知') + '</span></div>' : '') +
         '</div>' +
         '<div class="siu-section"><h3>数据策略</h3>' +
           '<div style="display:flex;gap:6px;margin-bottom:8px">' + policySeg + '</div>' +
           '<div style="font-size:12px;color:var(--text-soft);line-height:1.6">' + _pEsc(POLICY_DESC[privacyPrefs.policy] || '') + '</div>' +
-          '<div style="font-size:11.5px;color:var(--muted);margin-top:6px">策略只决定新记忆的默认敏感度；已有的 ' + ((stats && stats.total) || 0) + ' 条不受影响。</div>' +
+          '<div style="font-size:11.5px;color:var(--muted);margin-top:6px">策略决定新记忆的默认敏感度与远端发送规则；已有的 ' + ((stats && stats.total) || 0) + ' 条不受影响。</div>' +
+          persistLine +
         '</div>' +
         '<div class="siu-section"><h3>个人上下文</h3>' +
           '<div class="siu-settings-row"><div class="sr-main"><strong>暂停个人上下文</strong>' +
@@ -9270,9 +9383,11 @@ h1, h2, h3, p, strong, small, li,
           '<div style="font-size:12px;color:var(--text-soft);margin-top:6px" id="pvCtxLine">' + _pEsc(ctxLine) + '</div>' +
         '</div>' +
         '<div class="siu-section"><h3>记忆是否允许发送</h3>' + typeRows +
-          '<div style="font-size:11.5px;color:var(--muted);margin-top:6px">类型级开关会随请求发送 memory_types；单条排除用后端软删除实现（不再进入检索），恢复走 /memory/restore。</div>' +
+          '<div style="font-size:11.5px;color:var(--muted);margin-top:6px">类型级开关会随请求发送 memory_types（一条都不允许时发送空数组，表示不检索任何类型）。</div>' +
         '</div>' +
-        '<div class="siu-section"><h3>单条记忆</h3>' + memRows + excludedRows + '</div>' +
+        '<div class="siu-section"><h3>单条记忆</h3>' +
+          '<div style="font-size:11.5px;color:var(--muted);margin-bottom:6px">「禁止参与」只影响模型上下文：记忆仍然存在、可查看、可搜索，只是不再自动进入对话。</div>' +
+          memRows + deletedRows + '</div>' +
         '<div class="siu-section"><h3>导出与备份</h3>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
             '<button class="soft-button primary" data-pact="pv-export">导出记忆备份（JSON）</button>' +
@@ -9286,13 +9401,22 @@ h1, h2, h3, p, strong, small, li,
       privacyPrefs.policy = k;
       savePrivacyPrefs();
       loadPrivacyPanel();
-      toast('数据策略已切换为「' + (POLICY_LABELS[k] || k) + '」');
+      _pvPushSettings().then(function () {
+        toast('数据策略已切换为「' + (POLICY_LABELS[k] || k) + '」');
+      }).catch(function () {
+        toast('数据策略已在本机切换，但后端未保存：' + (privacyServer.error || '未知原因'));
+      });
     }
     function _pvTogglePause() {
       privacyPrefs.paused = !privacyPrefs.paused;
       savePrivacyPrefs();
+      const paused = privacyPrefs.paused;
       loadPrivacyPanel();
-      toast(privacyPrefs.paused ? '已暂停个人上下文，下次对话不再携带记忆' : '已恢复个人上下文');
+      _pvPushSettings({ allow_memory: !paused }).then(function () {
+        toast(paused ? '已暂停个人上下文，下次对话不再携带记忆' : '已恢复个人上下文');
+      }).catch(function () {
+        toast((paused ? '已在本机暂停' : '已在本机恢复') + '；后端未保存：' + (privacyServer.error || '未知原因'));
+      });
     }
     function _pvToggleType(t) {
       const i = privacyPrefs.blockTypes.indexOf(t);
@@ -9300,28 +9424,39 @@ h1, h2, h3, p, strong, small, li,
       else privacyPrefs.blockTypes.push(t);
       savePrivacyPrefs();
       loadPrivacyPanel();
+      _pvPushSettings().catch(function () {
+        toast('类型开关已在本机生效，后端未保存：' + (privacyServer.error || '未知原因'));
+      });
     }
-    function _pvToggleExclude(mid) {
-      const i = privacyPrefs.excluded.indexOf(mid);
-      if (i >= 0) {
-        // 排除时走的是软删除，恢复必须把后端状态也改回来，否则界面说「恢复」但检索仍拿不到
-        _pApiPost('/memory/restore', { memory_id: mid }).then(function () {
-          privacyPrefs.excluded.splice(i, 1);
+    // 单条记忆「是否参与模型上下文」：2.1 走 /memory/usage，不再软删除。
+    // 只有后端明确没有该端点时才退回旧行为，并在提示里说清楚。
+    function _pvSetUsage(mid, enabled) {
+      const want = enabled !== false && String(enabled) !== '0';
+      const legacy = function (err) {
+        const msg = (err && err.message) || String(err);
+        if (!/HTTP 40[45]|not found|未知接口/i.test(msg)) { _pToastFail(err, '设置失败'); return; }
+        const path = want ? '/memory/restore' : '/memory/delete';
+        _pApiPost(path, { memory_id: mid }).then(function () {
+          if (want) {
+            const i = privacyPrefs.excluded.indexOf(mid);
+            if (i >= 0) privacyPrefs.excluded.splice(i, 1);
+          } else if (privacyPrefs.excluded.indexOf(mid) < 0) {
+            privacyPrefs.excluded.push(mid);
+          }
           savePrivacyPrefs();
+          toast(want ? '已恢复参与（旧版兼容：走 /memory/restore）' : '已禁止参与（旧版兼容：走 /memory/delete 软删除）');
           loadPrivacyPanel();
           _refreshMemoryPanels();
-          toast('已恢复参与');
-        }).catch(function (err) { _pToastFail(err, '恢复失败'); });
-        return;
-      }
-      // 真实生效路径：软删除 = 不再被检索注入（可在记忆页「已删除」里恢复）
-      _pApiPost('/memory/delete', { memory_id: mid }).then(function () {
-        privacyPrefs.excluded.push(mid);
-        savePrivacyPrefs();
-        toast('已永久移出使用（可在记忆页「已删除」恢复）');
+        }).catch(function (e2) { _pToastFail(e2, '设置失败'); });
+      };
+      _pApiPost('/memory/usage', { memory_id: mid, enabled: want }).then(function (j) {
+        const m = (j && j.memory) || {};
+        toast(want
+          ? '已恢复参与（记忆仍保持原状态：' + (m.status || 'active') + '）'
+          : '已禁止参与：记忆仍保留，只是不再进入模型上下文');
         loadPrivacyPanel();
         _refreshMemoryPanels();
-      }).catch(function (err) { _pToastFail(err, '设置失败'); });
+      }).catch(legacy);
     }
     function _pvOpenMemory(mid) {
       switchView('memory');
@@ -9388,6 +9523,7 @@ h1, h2, h3, p, strong, small, li,
       const imp = Math.round((Number(m.importance) || 0) * 100);
       const conf = Math.round((Number(m.confidence) || 0) * 100);
       const sens = m.sensitivity === 'sensitive';
+      const usageOn = (typeof m.usage_enabled === 'boolean') ? m.usage_enabled : !privacyIsExcluded(m.memory_id);
       const statusLabel = m.status === 'deleted' ? '已删除' : (m.status === 'superseded' ? '已替代' : '使用中');
       let actions = '';
       if (m.status !== 'deleted') {
@@ -9395,15 +9531,17 @@ h1, h2, h3, p, strong, small, li,
           '<button class="soft-button" data-pact="mem-edit" data-id="' + m.memory_id + '">编辑</button>' +
           '<button class="soft-button" data-pact="mem-history" data-id="' + m.memory_id + '">历史</button>' +
           '<button class="soft-button" data-pact="mem-toggle-sens" data-id="' + m.memory_id + '">' + (sens ? '设为普通' : '设为敏感') + '</button>' +
+          '<button class="soft-button" data-pact="pv-usage" data-id="' + m.memory_id + '" data-enable="' + (usageOn ? '0' : '1') + '">' + (usageOn ? '禁止参与' : '恢复参与') + '</button>' +
           '<button class="soft-button" data-pact="mem-delete" data-id="' + m.memory_id + '">删除</button>';
       } else {
         actions += '<button class="soft-button primary" data-pact="mem-restore" data-id="' + m.memory_id + '">恢复</button>';
       }
-      return '<article class="siu-item-card" data-mid="' + m.memory_id + '">' +
+      return '<article class="siu-item-card" data-mid="' + m.memory_id + '" data-usage="' + (usageOn ? '1' : '0') + '">' +
         '<div class="ic-head">' +
           '<span class="siu-badge type">' + _pEsc(MEM_TYPE_LABELS[m.memory_type] || m.memory_type || '其他') + '</span>' +
           '<span class="siu-badge">' + _pEsc(statusLabel) + '</span>' +
           (sens ? '<span class="siu-badge prio-h">敏感</span>' : '<span class="siu-badge">普通</span>') +
+          (m.status !== 'deleted' && !usageOn ? '<span class="siu-badge prio-l">禁止参与</span>' : '') +
           '<span style="margin-left:auto;font-size:10.5px;color:var(--muted)">更新于 ' + _pFmtTime(m.updated_at || m.created_at) + '</span>' +
         '</div>' +
         '<div class="siu-mem-content" style="margin-top:7px;font-size:13px;line-height:1.6">' + _pEsc(m.content) + '</div>' +
@@ -9568,6 +9706,9 @@ h1, h2, h3, p, strong, small, li,
     /* ---------- 面板 2：AI 眼中的我（2.1 四态）---------- */
     let profileHistory = [];
     const PROFILE_STALE_DAYS = 90;
+    // 2.1：后端 /profile/snapshot 一旦返回 denied 数组，就以它为准；本地账本降级为离线兜底
+    let profileBackendDenied = false;
+    let profileSuppressedDims = [];
     const PROFILE_STATE_META = {
       confirmed: { label: '用户已确认', badge: 'conf', order: 0 },
       inferred: { label: '模型推断', badge: 'prio-m', order: 1 },
@@ -9586,13 +9727,16 @@ h1, h2, h3, p, strong, small, li,
         _pApiGet('/profile/history').catch(function () { return { items: [] }; })
       ]).then(function (rs) {
         profileHistory = (rs[3] && rs[3].items) || [];
-        _pRenderSnapshot((rs[0] && rs[0].dimensions) || {});
+        const snap = rs[0] || {};
+        _pRenderSnapshot(snap.dimensions || {}, snap.denied, snap.suppressed);
         _pRenderGaps((rs[1] && rs[1].items) || []);
         _pRenderTimeline((rs[2] && rs[2].items) || []);
       }).catch(function (err) { _pRenderErr(snapHost, err.message || err, loadProfilePanel); });
     }
 
     function _profileLedgerHit(entry) {
+      // 后端已返回 denied 时不再叠加本地账本：否则会误伤用户后来重新确认的同 key 条目
+      if (profileBackendDenied) return false;
       return privacyPrefs.deniedProfile.some(function (k) {
         if (!k) return false;
         if (entry.entry_id && k.entry_id === entry.entry_id) return true;
@@ -9613,26 +9757,34 @@ h1, h2, h3, p, strong, small, li,
       return e.confirmed ? 'confirmed' : 'inferred';
     }
 
-    // 已否认条目：合并后端历史里 reason=user 的删除记录 + 本地账本
-    function _profileDeniedRecords(dimensions) {
+    // 已否认条目：后端 denied 分组优先；旧后端才合并本地账本与历史删除记录
+    function _profileDeniedRecords(dimensions, deniedList) {
       const out = [];
       const seen = {};
-      const pushRec = function (dim, key, value, entryId, at) {
+      const pushRec = function (dim, key, value, entryId, at, reason) {
         const sig = dim + '|' + key;
         if (seen[sig]) return;
         seen[sig] = 1;
-        out.push({ entry_id: entryId || '', dimension: dim, key: key, value: value, updated_at: at || '', status: 'denied', _denied: true });
+        out.push({ entry_id: entryId || '', dimension: dim, key: key, value: value, updated_at: at || '', status: 'denied', reason: reason || '', _denied: true });
       };
+      if (Array.isArray(deniedList)) {
+        deniedList.forEach(function (d) {
+          if (!d) return;
+          pushRec(d.dimension || '', d.canonical_key || d.key || '', d.value || '', d.entry_id || d.id || '',
+            d.denied_at || d.at || d.updated_at || '', d.reason || '');
+        });
+        return out;
+      }
       // 1) 活跃条目里被判为已否认的（同 key 复活的情况）
       Object.keys(dimensions || {}).forEach(function (dim) {
         (dimensions[dim] || []).forEach(function (e) {
-          if (_profileStateOf(e) === 'denied') pushRec(dim, e.key || String(e.value || '').slice(0, 24), e.value, e.entry_id, e.updated_at);
+          if (_profileStateOf(e) === 'denied') pushRec(dim, e.key || String(e.value || '').slice(0, 24), e.value, e.entry_id, e.updated_at, e.reason || '');
         });
       });
-      // 2) 本地账本（用户点过「否认」）
+      // 2) 本地账本（仅旧后端/离线兜底）
       privacyPrefs.deniedProfile.forEach(function (k) {
         if (!k) return;
-        pushRec(k.dimension, k.key, k.value, k.entry_id, k.at);
+        pushRec(k.dimension, k.key, k.value, k.entry_id, k.at, 'local');
       });
       // 3) 后端历史里的 user 删除
       (profileHistory || []).forEach(function (h) {
@@ -9641,24 +9793,31 @@ h1, h2, h3, p, strong, small, li,
         const snap = h.snapshot || {};
         const dim = (snap && snap.dimension) || h.dimension || '';
         if (!dim) return;
-        pushRec(dim, (snap && snap.key) || String((snap && snap.value) || '').slice(0, 24), (snap && snap.value) || h.old_value || '', h.entry_id, h.created_at);
+        pushRec(dim, (snap && snap.key) || String((snap && snap.value) || '').slice(0, 24), (snap && snap.value) || h.old_value || '', h.entry_id, h.created_at, h.reason || '');
       });
       return out;
     }
 
-    function _pRenderSnapshot(dimensions) {
+    function _pRenderSnapshot(dimensions, deniedList, suppressedList) {
       const host = document.getElementById('profileSnapshotHost');
       if (!host) return;
+      profileBackendDenied = Array.isArray(deniedList);
+      profileSuppressedDims = Array.isArray(suppressedList)
+        ? suppressedList.filter(function (x) { return x && x.enabled !== false && x.dimension; }).map(function (x) { return String(x.dimension); })
+        : privacyPrefs.blockedDims.slice();
       const buckets = { confirmed: [], inferred: [], stale: [], denied: [] };
       Object.keys(PROFILE_DIM_LABELS).forEach(function (d) {
         (dimensions[d] || []).forEach(function (e) {
           const st = _profileStateOf(e);
           buckets[st] = buckets[st] || [];
-          if (st !== 'denied') buckets[st].push(e);
+          if (st === 'denied') return;
+          // 已禁止推断的维度：不再把自动推断（未确认）的条目展示成画像
+          if (e && e.confirmed !== true && profileSuppressedDims.indexOf(e.dimension) >= 0) return;
+          buckets[st].push(e);
         });
       });
-      // 已否认：活跃条目里被判定否认的已在上面排除，这里用合并记录补齐
-      _profileDeniedRecords(dimensions).forEach(function (r) {
+      // 已否认：后端 denied 为准，旧后端才回退到账本/历史合并
+      _profileDeniedRecords(dimensions, deniedList).forEach(function (r) {
         const dup = buckets.denied.some(function (x) {
           return (x.entry_id && x.entry_id === r.entry_id) || (x.dimension === r.dimension && (x.key || '') === (r.key || ''));
         });
@@ -9666,7 +9825,15 @@ h1, h2, h3, p, strong, small, li,
       });
 
       const total = Object.keys(buckets).reduce(function (n, k) { return n + buckets[k].length; }, 0);
-      if (!total) { host.innerHTML = '<div class="siu-empty">还没有关于你的画像条目。</div>'; return; }
+      const suppressedHtml = profileSuppressedDims.length
+        ? '<div class="siu-section"><h3>已禁止自动推断的维度（' + profileSuppressedDims.length + '）</h3>' +
+            profileSuppressedDims.map(function (d) {
+              return '<div class="siu-settings-row"><div class="sr-main"><strong>' + _pEsc(PROFILE_DIM_LABELS[d] || d) + '</strong>' +
+                '<small>该类自动推断已关闭；你本人填写的条目仍会保留</small></div>' +
+                '<button class="soft-button" data-pact="pf-toggle-suppress" data-dim="' + _pEsc(d) + '">恢复推断</button></div>';
+            }).join('') + '</div>'
+        : '';
+      if (!total) { host.innerHTML = suppressedHtml || '<div class="siu-empty">还没有关于你的画像条目。</div>'; return; }
 
       const order = ['confirmed', 'inferred', 'stale', 'denied'];
       host.innerHTML = '<div class="siu-section"><h3>画像条目（' + total + '）</h3>' +
@@ -9682,7 +9849,7 @@ h1, h2, h3, p, strong, small, li,
           const cards = list.map(function (e) { return _pProfileCard(e, k); }).join('');
           return '<div class="siu-dim-group" data-pstate="' + k + '"><h4>' + meta.label + '（' + list.length + '）</h4>' +
             '<div class="siu-card-list">' + cards + '</div></div>';
-        }).join('') + '</div>';
+        }).join('') + '</div>' + suppressedHtml;
     }
 
     function _pProfileCard(e, state) {
@@ -9693,14 +9860,15 @@ h1, h2, h3, p, strong, small, li,
       const dimLabel = PROFILE_DIM_LABELS[e.dimension] || e.dimension;
       let actions = '';
       if (st === 'denied') {
-        actions = '<span style="font-size:11px;color:var(--muted)">已否认，不会再参与推断，也不会因刷新而复活</span>';
+        actions = '<span style="font-size:11px;color:var(--muted)">已否认，不会再参与推断；刷新、清缓存或换浏览器都不会复活' +
+          (e.reason && e.reason !== 'user' ? '（原因：' + _pEsc(e.reason) + '）' : '') + '</span>';
       } else {
         if (st !== 'confirmed') actions += '<button class="soft-button" data-pact="pf-confirm" data-id="' + _pEsc(e.entry_id) + '">确认</button>';
         actions += '<button class="soft-button" data-pact="pf-correct" data-id="' + _pEsc(e.entry_id) + '">纠正</button>' +
           '<button class="soft-button" data-pact="pf-deny" data-id="' + _pEsc(e.entry_id) + '" data-dim="' + _pEsc(e.dimension || '') + '">否认</button>' +
           '<button class="soft-button" data-pact="pf-block-dim" data-dim="' + _pEsc(e.dimension || '') + '">禁止此类推断</button>';
       }
-      const blocked = privacyPrefs.blockedDims.indexOf(e.dimension) >= 0;
+      const blocked = profileSuppressedDims.indexOf(e.dimension) >= 0;
       return '<article class="siu-item-card" data-eid="' + _pEsc(e.entry_id || '') + '" data-pstate="' + st + '">' +
         '<div class="ic-head"><span class="siu-badge type">' + _pEsc(dimLabel) + '</span>' +
           '<span class="siu-badge ' + meta.badge + '">' + meta.label + '</span>' +
@@ -9731,52 +9899,57 @@ h1, h2, h3, p, strong, small, li,
     function _pfConfirm(eid) {
       _pApiPost('/profile/confirm', { entry_id: eid }).then(function () { toast('已确认'); loadProfilePanel(); }).catch(function (err) { _pToastFail(err, '确认失败'); });
     }
-    // 否认：真实走 /profile/delete(reason=user)，同时写本地账本，防止后端重新投影后复活
+    // 否认：2.1 走 /profile/deny（后端落库 tombstone，投影时不会复活）。
+    // 只有后端缺该端点时才退回旧 /profile/delete + 本地账本，并在提示里标注兼容。
     function _pfDeny(eid, dim) {
       const card = document.querySelector('[data-eid="' + eid + '"]');
       const value = card ? (card.querySelector('.siu-profile-value') || {}).textContent || '' : '';
-      _pApiPost('/profile/delete', { entry_id: eid, reason: 'user' }).then(function () {
-        privacyPrefs.deniedProfile.push({
-          entry_id: eid,
-          dimension: dim || (card && card.dataset.dim) || '',
-          key: String(value).slice(0, 24),
-          value: value,
-          at: new Date().toISOString()
-        });
-        savePrivacyPrefs();
-        toast('已否认，刷新后不会再出现');
+      const legacy = function (err) {
+        const msg = (err && err.message) || String(err);
+        if (!/HTTP 40[45]|not found|未知接口/i.test(msg)) { _pToastFail(err, '否认失败'); return; }
+        _pApiPost('/profile/delete', { entry_id: eid, reason: 'user' }).then(function () {
+          privacyPrefs.deniedProfile.push({
+            entry_id: eid,
+            dimension: dim || (card && card.dataset.dim) || '',
+            key: String(value).slice(0, 24),
+            value: value,
+            at: new Date().toISOString()
+          });
+          savePrivacyPrefs();
+          toast('已否认（旧版兼容：仅本机账本兜底，请尽快升级后端）');
+          loadProfilePanel();
+        }).catch(function (e2) { _pToastFail(e2, '否认失败'); });
+      };
+      _pApiPost('/profile/deny', { entry_id: eid, reason: 'user' }).then(function (j) {
+        const d = (j && j.denied) || {};
+        // 本地账本不写：真假以后端 snapshot.denied 为准
+        toast('已否认' + (d.dimension ? '（' + (PROFILE_DIM_LABELS[d.dimension] || d.dimension) + '）' : '') + '，刷新或换浏览器都不会复活');
         loadProfilePanel();
-      }).catch(function (err) { _pToastFail(err, '否认失败'); });
+      }).catch(legacy);
     }
     function _pfDelete(eid) {
       _pfDeny(eid, '');
     }
-    // 禁止某类推断：本地立刻生效（该维度不再展示为推断，也不参与后续合并），同时把后端缺口登记到接口需求
+    // 禁止 / 恢复某类自动推断：后端持久化（/profile/suppress），本地只做离线兜底
     function _pfBlockDim(dim) {
       if (!dim) { toast('缺少维度信息'); return; }
-      const i = privacyPrefs.blockedDims.indexOf(dim);
-      if (i >= 0) {
-        privacyPrefs.blockedDims.splice(i, 1);
-        savePrivacyPrefs();
-        toast('已恢复该维度的推断');
+      const on = profileSuppressedDims.indexOf(dim) >= 0;
+      const next = !on;
+      _pApiPost('/profile/suppress', { dimension: dim, enabled: next, reason: 'user' }).then(function () {
+        toast(next ? ('已禁止「' + (PROFILE_DIM_LABELS[dim] || dim) + '」的模型推断') : ('已恢复「' + (PROFILE_DIM_LABELS[dim] || dim) + '」的模型推断'));
         loadProfilePanel();
-        return;
-      }
-      _pApiPost('/profile/suppress', { dimension: dim, reason: 'user' }).then(function () {
-        privacyPrefs.blockedDims.push(dim);
-        savePrivacyPrefs();
-        toast('已禁止「' + (PROFILE_DIM_LABELS[dim] || dim) + '」的模型推断');
-        _refreshProfileBlocked(dim);
       }).catch(function (err) {
         const msg = (err && err.message) || '未知错误';
-        if (/HTTP 404|not found/i.test(msg)) {
-          // 后端还没有该端点：本地先挡住这类推断的展示，并明确告知
-          privacyPrefs.blockedDims.push(dim);
+        if (/HTTP 40[45]|not found/i.test(msg)) {
+          // 后端还没有该端点：只在本机挡住这类推断的展示，明确告知
+          const i = privacyPrefs.blockedDims.indexOf(dim);
+          if (next && i < 0) privacyPrefs.blockedDims.push(dim);
+          if (!next && i >= 0) privacyPrefs.blockedDims.splice(i, 1);
           savePrivacyPrefs();
-          toast('后端暂无 /profile/suppress，已先在本机屏蔽该类推断');
-          _refreshProfileBlocked(dim);
+          toast('后端暂无 /profile/suppress，已先在本机' + (next ? '屏蔽' : '恢复') + '该类推断');
+          loadProfilePanel();
         } else {
-          _pToastFail(err, '禁止失败');
+          _pToastFail(err, next ? '禁止失败' : '恢复失败');
         }
       });
     }
@@ -9827,13 +10000,19 @@ h1, h2, h3, p, strong, small, li,
       }).catch(function (err) { _pRenderErr(host, err.message || err, loadProactivePanel); });
     }
 
-    // 后端 select_next 的 reason 枚举 → 人话；队列渲染前先说明「现在会不会问、为什么」
+    // 后端 select_next / policy 的 reason 枚举 → 人话；队列渲染前先说明「现在会不会问、为什么」
     const PROC_REASON_LABELS = {
       disabled: '主动提问已关闭',
       paused: '已暂停提问',
       quiet_hours: '当前处在静默时段',
       daily_quota_exhausted: '今天的提问额度已用完',
       no_eligible_candidate: '暂时没有合适的候选问题',
+      muted_topic: '候选主题已被静音',
+      blocked_topic: '候选主题在禁止列表里',
+      not_allowed_topic: '候选主题不在允许列表里',
+      already_answered: '候选已经回答过',
+      expired: '候选已过期',
+      not_shown: '候选尚未到展示时机',
       ok: '可以提问'
     };
 
@@ -9843,19 +10022,32 @@ h1, h2, h3, p, strong, small, li,
       const answered = q.answered || [];
       const skipped = q.skipped || [];
       const muted = q.muted || [];
-      const reason = (nextInfo && nextInfo.reason) || '';
+      const counts = q.counts || null;
+      const policy = q.policy || null;
+      const reason = (policy && policy.reason) || (nextInfo && nextInfo.reason) || '';
       const cand = nextInfo && nextInfo.candidate;
+      const candCount = counts ? counts.candidates_count : (q.pending_all || pending).length;
+      const blockedCount = counts ? counts.blocked_count : (q.blocked_pending || []).length;
       let html = '<div class="siu-section"><h3>当前状态</h3>' +
         '<div class="siu-item-card"><div class="ic-head">' +
           '<span class="siu-badge ' + (reason === 'ok' ? 'conf' : 'prio-m') + '">' +
             _pEsc(PROC_REASON_LABELS[reason] || (reason || '未知状态')) + '</span>' +
-          '<span style="margin-left:auto;font-size:10.5px;color:var(--muted)">候选 ' + pending.length + ' 条</span>' +
+          '<span style="margin-left:auto;font-size:10.5px;color:var(--muted)">可问 ' + (counts ? counts.eligible_pending : pending.length) + ' / 候选 ' + candCount + '</span>' +
         '</div>' +
         (cand && cand.question ? '<div style="margin-top:6px;font-size:12.5px">下一句会问：' + _pEsc(cand.question) + '</div>' : '') +
+        (policy && policy.status ? '<div style="margin-top:4px;font-size:11.5px;color:var(--muted)">策略状态：' + _pEsc(policy.status) + (reason ? '（' + _pEsc(reason) + '）' : '') + '</div>' : '') +
         (reason && reason !== 'ok' ? '<div style="margin-top:4px;font-size:11.5px;color:var(--muted)">改设置后会立即重新判定，不用刷新页面。</div>' : '') +
-        '</div></div>';
+        '</div>' +
+        (counts ? '<div class="siu-item-meta" style="margin-top:8px;flex-wrap:wrap;gap:8px">' +
+          '<span>候选 ' + (counts.candidates_count || 0) + '</span><span>可问 ' + (counts.eligible_pending || 0) + '</span>' +
+          '<span>被策略挡住 ' + (counts.blocked_count || 0) + '</span><span>已回答 ' + (counts.answered || 0) + '</span>' +
+          '<span>已跳过 ' + (counts.skipped || 0) + '</span><span>静音 ' + (counts.muted || 0) + '</span></div>' : '') +
+        '</div>';
       html += '<div class="siu-section"><h3>待回答（' + pending.length + '）</h3>';
       html += pending.length ? pending.map(_pProcCard).join('') : '<div class="siu-empty">当前没有待回答的问题。</div>';
+      if (blockedCount && (!counts || blockedCount > 0)) {
+        html += '<div style="font-size:11.5px;color:var(--muted);margin-top:6px">另有 ' + blockedCount + ' 条内部候选因暂停/静默/主题/额度等原因暂不可见，恢复后会自动重新出现。</div>';
+      }
       html += '</div>';
       html += _pProcListBlock('已回答', answered);
       html += _pProcListBlock('已跳过', skipped);
@@ -9898,10 +10090,14 @@ h1, h2, h3, p, strong, small, li,
       if (!muted.length) return '';
       return '<details class="siu-collapsed siu-section"><summary>已静音主题（' + muted.length + '）</summary><div class="siu-muted-list">' +
         muted.map(function (t) {
-          const topic = typeof t === 'string' ? t : (t.topic || JSON.stringify(t));
-          const until = (t && typeof t === 'object' && t.until_at) ? ('至 ' + _pFmtTime(t.until_at)) : '';
+          const obj = (t && typeof t === 'object') ? t : { topic: String(t) };
+          const topic = obj.topic || obj.label || JSON.stringify(obj);
+          const permanent = obj.permanent === true || obj.until_at === null;
+          const until = permanent ? '永久静音' : (obj.until_at ? ('至 ' + _pFmtTime(obj.until_at)) : '不限时间');
+          const muteId = obj.mute_id || obj.id || '';
           return '<div class="siu-item-card"><div style="font-size:12px;color:var(--text-soft)">' + _pEsc(topic) +
-            '</div><div class="siu-item-meta"><span>' + _pEsc(until || '不限时间') + '</span><span>到期自动恢复</span></div></div>';
+            '</div><div class="siu-item-meta"><span>' + _pEsc(until) + '</span><span>' + (permanent ? '需手动解除' : '到期自动恢复') + '</span></div>' +
+            '<div class="siu-item-actions"><button class="soft-button" data-pact="pa-unmute" data-topic="' + _pEsc(topic) + '" data-mute-id="' + _pEsc(muteId) + '">解除静音</button></div></div>';
         }).join('') + '</div></details>';
     }
 
@@ -9923,11 +10119,32 @@ h1, h2, h3, p, strong, small, li,
       if (!topic) { toast('缺少主题信息，无法静音'); return; }
       _pApiPost('/proactive/mute', { topic: topic }).then(function () { toast('已静音该主题 30 天'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '静音失败'); });
     }
-    // 永久不再问：后端 mute 只支持 days，这里取上限 3650 天（≈10 年），UI 明确写「永久」
+    // 永久不再问：2.1 用 permanent=true（until_at=null），不再用 3650 天近似
     function _paMutePerma(btn) {
       const topic = btn.dataset.topic || '';
       if (!topic) { toast('缺少主题信息，无法静音'); return; }
-      _pApiPost('/proactive/mute', { topic: topic, days: 3650 }).then(function () { toast('已永久静音该主题'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '静音失败'); });
+      _pApiPost('/proactive/mute', { topic: topic, permanent: true }).then(function () {
+        toast('已永久静音该主题，需要手动解除');
+        loadProactivePanel();
+      }).catch(function (err) {
+        const msg = (err && err.message) || '';
+        if (/HTTP 40[04]|not found/i.test(msg)) {
+          _pApiPost('/proactive/mute', { topic: topic, days: 3650 }).then(function () { toast('已静音该主题（旧版兼容：3650 天）'); loadProactivePanel(); }).catch(function (e2) { _pToastFail(e2, '静音失败'); });
+        } else {
+          _pToastFail(err, '静音失败');
+        }
+      });
+    }
+    // 解除静音：优先按 mute_id，其次按主题；只恢复提问资格，不补发历史问题
+    function _paUnmute(btn) {
+      const muteId = btn.dataset.muteId || '';
+      const topic = btn.dataset.topic || '';
+      const body = muteId ? { mute_id: muteId } : { topic: topic };
+      if (!muteId && !topic) { toast('缺少静音标识'); return; }
+      _pApiPost('/proactive/unmute', body).then(function () {
+        toast('已解除静音，只恢复提问资格，不会补发历史问题');
+        loadProactivePanel();
+      }).catch(function (err) { _pToastFail(err, '解除静音失败'); });
     }
 
     function _pRenderSettings(s) {
@@ -9994,6 +10211,8 @@ h1, h2, h3, p, strong, small, li,
         case 'pf-deny': _pfDeny(id, btn.dataset.dim || ''); break;
         case 'pf-delete': _pfDeny(id, btn.dataset.dim || ''); break;
         case 'pf-block-dim': _pfBlockDim(btn.dataset.dim || ''); break;
+        case 'pf-toggle-suppress': _pfBlockDim(btn.dataset.dim || ''); break;
+        case 'pa-unmute': _paUnmute(btn); break;
         case 'pa-answer': _paAnswer(id); break;
         case 'pa-skip': _paSkip(id); break;
         case 'pa-mute': _paMute(btn); break;
@@ -10003,7 +10222,7 @@ h1, h2, h3, p, strong, small, li,
         case 'pv-policy': _pvSetPolicy(id); break;
         case 'pv-pause': _pvTogglePause(); break;
         case 'pv-type': _pvToggleType(id); break;
-        case 'pv-exclude': _pvToggleExclude(id); break;
+        case 'pv-usage': _pvSetUsage(id, btn.dataset.enable); break;
         case 'pv-export': _memExport(); break;
         case 'pv-open-memory': switchView('memory'); break;
         case 'pv-open-mem': _pvOpenMemory(id); break;
@@ -10043,6 +10262,9 @@ h1, h2, h3, p, strong, small, li,
       openKeyDialog: openKeyDialog,
       // 2.1 新增只读/触发钩子（供自动化验收，不改变产品行为）
       getPrivacy: function () { return JSON.parse(JSON.stringify(privacyPrefs)); },
+      getPrivacyServer: function () { return JSON.parse(JSON.stringify(privacyServer)); },
+      getProfileSuppressed: function () { return profileSuppressedDims.slice(); },
+      profileBackendDenied: function () { return profileBackendDenied; },
       setPrivacy: function (patch) { Object.assign(privacyPrefs, patch || {}); savePrivacyPrefs(); return JSON.parse(JSON.stringify(privacyPrefs)); },
       getChatContext: function () { return privacyChatContext(); },
       getLastContext: function () { return { context: lastContextUsed, memory: lastMemoryUsed, at: lastContextAt }; },

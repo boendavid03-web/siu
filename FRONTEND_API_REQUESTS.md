@@ -1,122 +1,146 @@
-# SIU 2.1 前端 → 后端接口需求清单
+# SIU 2.1 前端 → 后端接口需求清单（更新版）
 
-> 来源：前端 5 个功能在真实隔离实例（端口 58634，假 OpenAI 兼容服务 9021）上的实测。
-> 每条都写清楚「前端现在怎么做」「缺什么」「后端补上后前端改哪里」。
-> 基线：`feature/siu-2.1-context-core` @ `f2b54d4`。
+> 基线：`feature/siu-2.1-frontend`，补全后端 2.1 契约后的实测记录。
+> 验证方式：真实 Chromium（headless）+ 真实本地代理（随机端口）+ 独立临时数据目录 + 假 OpenAI 兼容服务。
+> 假模型只用于捕获出站请求，不代表真实模型的理解能力。
 
-## 1. 画像条目「用户否认」后不从记忆复活（最高优先）
+## 0. 本轮结论（前端侧）
 
-**现状（实测）**：前端点「否认」时先 `POST /profile/delete {entry_id}`，后端把该条目 `status=deleted`；
-但 `_project_memories_to_profile` 下次投影时，同一 `key` 会由原记忆重新生成一条新的 active 条目
-（实测：否认后 `GET /profile/snapshot` 又出现同 key、新 `entry_id` 的条目）。
-前端只能在本地账本（`localStorage.siu_privacy_v1.deniedProfile`）按 `dimension+key` 拦住它，
-所以「本机刷新不复活」成立，**换设备/清缓存就会复活**。
+| 能力 | 旧实现（2.1 初版） | 现在（2.1 补全） |
+| --- | --- | --- |
+| 禁止记忆参与 | `POST /memory/delete` 软删除 | `POST /memory/usage {memory_id, enabled:false}`；记忆仍 active、仍可见、可搜索 |
+| 恢复参与 | `POST /memory/restore` | 同一个 `/memory/usage {enabled:true}`；不改 ID、不改创建时间、不复活已删除条目 |
+| 画像否认 | `/profile/delete` + 本地账本 | `POST /profile/deny {entry_id, reason}`，以 `/profile/snapshot.denied` 为准；本地账本降级为离线兜底 |
+| 禁止某类推断 | 仅本地 `blockedDims` | `POST /profile/suppress {dimension, enabled}`；`GET /profile/suppressed` 回读 |
+| 静音主题 | 只有 `mute`，永久用 3650 天近似 | `POST /proactive/mute {topic, permanent:true}` → `until_at=null`；`POST /proactive/unmute {mute_id|topic}` |
+| 队列一致性 | `pending` 不过滤静音主题 | `/proactive/queue` 的 `pending` 只含当前策略可见项，另给 `counts` / `policy` / `pending_all` / `blocked_pending` |
+| 上下文 chip | 只认 `memory_used` | `context_used.items[]` 为权威；分组数组只做兼容，不重复计数 |
+| 隐私策略 | 仅 localStorage | `GET/POST /privacy/settings` 持久化；`allow_memory` ↔ 暂停个人上下文；`allowed_memory_types` ↔ 类型开关 |
+| 运行位置 | 按 base_url 猜 | 优先 `GET /health.runtime.scope`（local/remote/unknown），猜地址只作兜底 |
 
-**需要的后端能力**（二选一即可）：
+## 1. 记忆：生命周期与使用权限已分离
 
-- A. 否认落库：`POST /profile/deny {entry_id, key, dimension, reason?}`，投影时按 `key` 跳过；或
-- B. 在 `_project_memories_to_profile` 里尊重 tombstone：同 `(user_id, dimension, key)` 存在 `status=deleted`
-  且 `reason=user` 的记录时不重建，并让 `/profile/snapshot` 返回一个 `denied` 分组。
+**实测（隔离实例）**
 
-**前端改哪里**：`_profileLedgerHit` / `_profileDeniedRecords`（当前文件约 9600–9640 行）可以退化成纯后端读，
-本地账本仅作离线兜底。
+- `POST /memory/usage {memory_id, enabled:false}` → `memory.status` 仍为 `active`，`usage_enabled=false`，`participates=false`。
+- 禁止后：`GET /memory/list?status=active` 仍返回该条；`GET /memory/search?q=…` 仍可主动搜到（用户主动搜索不受限）。
+- 恢复：同一接口 `enabled:true`，`memory_id` / `created_at` / `status` 均不变。
+- 删除后再恢复参与：`status` 仍为 `deleted`，不会复活。
+- 后端重启后 `usage_enabled` 保持。
 
-## 2. 「禁止此类推断」缺少后端端点
+**前端改哪里**
 
-**现状**：前端 `_pfBlockDim` 只能隐藏当前这一条 + 写本地 `blockedDims`，刷新后靠本地账本继续隐藏。
+- 隐私面板单条记忆按钮：`data-pact="pv-usage"` → `_pvSetUsage()`，统一走 `/memory/usage`。
+- 记忆页卡片增加「禁止参与 / 恢复参与」按钮与「禁止参与」徽标，数据取自 `usage_enabled` / `participates`。
+- 旧本地字段 `privacyPrefs.excluded` 只在后端缺少 `/memory/usage`（404/405）时作为兼容提示，且提示语明确写「旧版兼容」。
 
-**需要**：`POST /profile/suppress {dimension}`（或 `{dimension, until?}`）+ `GET /profile/suppressed`，
-并在投影阶段直接不产出该维度条目。
+**兼容策略**：后端返回 404/405 才退回 `/memory/delete` / `/memory/restore`；正常情况不再软删除。
+不自动迁移历史软删除记录（其中可能是用户真正想删除的数据）。
 
-## 3. `/proactive/mute` 没有「取消静音」
+## 2. 画像：否认与禁止推断已落库
 
-**现状**：静音后只能等 `until_at` 到期；前端「永久不再问」用 `days: 3650` 近似（实测 `until_at=2036-11-30`）。
+**实测**
 
-**需要**：`DELETE /proactive/mute?topic=` 或 `POST /proactive/unmute {topic}`，以及 `/proactive/queue.muted`
-里带上 `mute_id`（当前已带 `mute_id`，但没有任何接口能按它删除）。
+- `POST /profile/deny {entry_id, reason:"user"}` → `{ok, denied:{entry_id, dimension, key, denied_at}}`。
+- 之后多次 `GET /profile/snapshot`：同 key 不再出现在 `dimensions`，而是进入 `denied[]`。
+- 重启后端、清空 `localStorage`、换一个全新浏览器 profile：`denied` 仍然存在（前端渲染为「用户已否认」）。
+- `POST /profile/suppress {dimension, enabled:true}` → `GET /profile/suppressed` 返回 `items[{dimension, enabled, reason}]`；刷新后该维度的未确认推断不再展示。
+- `POST /profile/suppress {enabled:false}` 恢复该维度推断。
 
-## 4. `/proactive/queue.pending` 不跟随静音主题过滤
+**前端改哪里**
 
-**现状（实测）**：把主题 `basic` 静音后，`muted` 从 0→1，但 `pending` 仍返回 12 条同主题候选。
-`/proactive/next` 已经正确排除（reason 会变成 `no_eligible_candidate`），所以只是「展示层还没过滤」，
-界面上会出现「已静音却还列在待回答里」。
+- `_pfDeny()` → `/profile/deny`；本地 `deniedProfile` 只在 404/405 时写入（离线兜底）。
+- `_profileLedgerHit()` 在 `snapshot.denied` 存在时直接返回 false：联网状态以后端为准，避免本地账本误伤用户后来重新确认的条目。
+- `_pRenderSnapshot(dimensions, denied, suppressed)`：四态 + 「已禁止自动推断的维度」区块，可逐维度恢复。
+- 四态语义：`confirmed` / `inferred` / `stale`（超过 90 天）/ `denied`（`status=denied|deleted` 或命中 `denied[]`）。
 
-**需要**：`/proactive/queue` 的 `pending` 按 `muted` + `block_topics` 过滤，或返回 `pending[].muted=true` 让前端自己标记。
+**遗留**：`source=memory` 的画像条目与记忆条目的联动（记忆被「禁止参与」后其派生画像是否仍进入上下文）由后端 `_project_memories_to_profile()` 的 `usage_enabled` 过滤保证；前端不重复判断。
 
-## 5. `/chat` 的类型级发送控制（memory_types）
+## 3. 主动提问：统一策略与解除静音
 
-**现状**：前端已把 `memory_types`（`privacyPrefs.blockTypes` 的补集）放进 `/chat` 请求体，
-后端当前只保证 `use_memory` 整体开关生效；类型过滤是否生效前端无法验证。
+**实测**
 
-**需要**：`/chat` 接受并执行 `memory_types: string[]`（只检索这些类型）；
-可选 `exclude_memory_ids: string[]`（单条级）——注意：单条排除前端当前用 `POST /memory/delete` 实现，
-软删除后检索确实拿不到（实测 `/memory/search` 无命中），所以 `exclude_memory_ids` 不紧急。
+- `/proactive/queue` 新增 `counts{candidates_count, eligible_pending, blocked_count, answered, skipped, muted}` 与 `policy{status, reason}`。
+- `pending` 只含当前策略可见项；`pending_all` / `blocked_pending` 保留内部全量，前端只显示计数提示。
+- 静音 `basic` 后：`pending` 不再含 `basic`；`/proactive/next` 返回的其他主题候选也不会是 `basic`。
+- `POST /proactive/mute {topic, permanent:true}` → `until_at=null`、`permanent=true`；`POST /proactive/unmute {mute_id}` 或 `{topic}` 移除静音。
+- 暂停后：`policy.status=paused`、`eligible_pending=0`，前端「待回答」为空并显示「已暂停提问」。
 
-## 6. `context_used` SSE 事件（上下文可解释 chip）
+**前端改哪里**
 
-**现状**：`/chat` SSE 只回 `memory_used=[{memory_id, memory_type, content}]`。
-前端 chip 只能显示「1 条记忆」，画像 / 任务 / 时间线三类**没有数据来源**，现在靠
-`renderCtxChip(mem, ctxObj)` 的第二个参数（仅测试/未来接口可用）。
+- `_paMutePerma()` → `permanent:true`（旧后端 400/404 才退回 `days:3650`）。
+- 已静音主题列表每条带「解除静音」按钮（优先 `mute_id`，退回 `topic`）。
+- 队列头部展示 `counts` 与 `policy`；扩展了 `muted_topic / blocked_topic / not_allowed_topic / already_answered / expired / not_shown` 的中文文案。
 
-**需要**：
+**语义提醒**：解除静音只恢复提问资格，不补发历史问题；永久静音必须 `until_at=null`，不再用天数近似。
 
-```
-event: context_used
-data: {
-  "memory":  [{"memory_id","memory_type","content","reason"}],
-  "profile": [{"dimension","key","value","reason"}],
-  "task":    [{"task_id","title","reason"}],
-  "timeline":[{"window","reason"}],
-  "token_estimate": 123,
-  "dropped": [{"kind","reason"}]     // 因预算/敏感度被丢掉的
-}
-```
+## 4. `context_used`：items 为权威，分组数组仅兼容
 
-前端已就绪：`_ctxNormalize` 支持 `{memory, profile, task, timeline, dropped}` 四组 + 每类 `reason`，
-拿到后把 `data-ctx-source` 从 `memory_used` 切成 `context_used`，点击条目跳记忆页/画像页/任务页。
+实测 `/chat` SSE 首帧：
 
-## 7. 隐私策略（普通/私人/敏感）目前只有前端语义
-
-**现状**：策略只决定前端 `POST /memory/add` 时带的 `sensitivity`（实测切到 sensitive 后新记忆 `sensitivity=sensitive`），
-以及「私人/敏感」是否随对话发送（后端说没有策略字段，所以发送与否由前端在 `memory_types` 层面表达）。
-
-**需要的后端能力**：`/config` 或 `/privacy/policy` 暴露一个持久化的全局策略，语义建议：
-
-| policy | 记忆写入 | 是否随 /chat 发送 | 是否允许云端推理 |
-| --- | --- | --- | --- |
-| normal | 普通 | 是 | 是 |
-| private | private | 仅本地/私有端点 | 否（provider 为远程时拒绝） |
-| sensitive | sensitive | 否 | 否 |
-
-## 8. `/health`、`/config` 缺「本地 / 远程」与策略字段
-
-**现状**：前端 `_inferLocal(base_url)` 按 hostname 猜（`127.0.0.1`/`localhost`/`192.168.*`/`10.*`/`*.local` → 本地）。
-实测假模型 `http://127.0.0.1:9021/v1` 正确显示「本地推理」，但用户真实配置
-`https://api.deepseek.com` 只能显示「远程推理」——猜得对，但**没有权威来源**。
-
-**需要**：
-
-```
-GET /health → 追加 "runtime": {"scope": "local"|"remote"|"lan", "policy": "normal|private|sensitive"}
+```json
+{"context_used": {
+  "local_model": true, "budget": 3000,
+  "tokens": {"system": 4416, "memories": 11, "profile": 0, "schedule": 0,
+             "timeline": 0, "interest": 0, "task": 0, "total": 11, "grand_total": 4427},
+  "items": [{"id": "m_…", "type": "memory", "label": "…", "reason": "按相关度与重要度检索命中",
+             "source": "sqlite", "confirmed": true}],
+  "memory": [...], "profile": [], "task": [], "timeline": [],
+  "blocked": [], "dropped": {"privacy": 0, "budget": 0, "disabled": 0, "type": 0},
+  "dropped_items": []
+}}
 ```
 
-（并保留现有 `provider / provider_label / model / base_url / key_configured` 不变。）
+**前端规则**
 
-## 9. 已有但前端未用、建议后端保持稳定的接口
+- `_ctxNormalize()` 先判 `Array.isArray(contextUsed.items)`：有 `items` 就只用 `items`，不再遍历 `memory/profile/task/timeline` 分组数组（否则会重复计数）。
+- `dropped` 只做计数展示（隐私未发送 / 已禁止参与 / 超出预算 / 类型未允许），不显示正文。
+- `memory_used` 仍被兼容：只有 `context_used` 为空时才回退。
+- `data-ctx-source="context_used"` 表示来源为新结构。
 
-`GET /memory/stats`（面板「已有 N 条」「类型计数」）、`GET /memory/export`（导出 JSON）、
-`POST /memory/import {dry_run}`、`POST /memory/migrate {dry_run}`（旧 localStorage 迁移）、
-`GET /profile/gaps`、`GET /profile/timeline?days=30`、`GET /profile/history`、
-`GET /proactive/settings` 的 `auto_save / require_confirm`（前端暂未做成开关，语义需要后端先定）。
+实测：一次对话 chip 显示「1 条记忆 · 1 条画像 · 2 条时间线」，明细条目数 = `items.length`（4），无重复。
 
-## 10. 文档与实现的 16 处不一致（前端按源码为准）
+## 5. 隐私配置与运行位置
 
-`docs/` 里写的 `/memory/create`、`/memory/list?types=`（复数）、`/profile/suppress`、`/proactive/unmute` 等
-在 `f2b54d4` 源码里**不存在**或参数不同。前端已按源码实现：
+**实测**
 
-- 写入：`POST /memory/add`（不是 `/memory/create`）
-- 列表：`GET /memory/list?type=&status=&limit=&offset=&q=`（单数 `type`）
-- 画像确认：`POST /profile/confirm {entry_id}`；纠正：`POST /profile/correct {entry_id, value}`；删除：`POST /profile/delete {entry_id, reason}`
-- 主动提问：`/proactive/{queue,settings,next,answer,skip,mute}`，**没有** `/proactive/unmute`
+- `GET /privacy/settings` → `settings{allow_memory, allowed_memory_types[], remote_sensitivity[], local_sensitivity[], temporary_grants[], policy}`。
+- `POST /privacy/settings` 为部分更新；只提交 `{allow_memory:false}` 时其余字段保持不变。
+- 清空 `localStorage` 后刷新：页面按后端 `allow_memory=false` 渲染为「已暂停」。
+- `GET /health.runtime` → `{scope:"local"|"remote"|"unknown", policy, reason}`；`base_url` 指向回环地址时 `scope=local`，但 `reason` 明确提示「仍可能是本机转发到远程的代理」。
 
-建议后端把 `docs/` 对齐源码，否则下一个前端还会踩。
+**前端映射**
+
+| 前端操作 | 请求字段 |
+| --- | --- |
+| 暂停个人上下文 | `allow_memory=false` |
+| 类型开关关闭 | `allowed_memory_types` = 剩余允许类型 |
+| 数据策略 normal/private/sensitive | `remote_sensitivity` / `local_sensitivity` 的收紧组合（服务器可更严格） |
+
+后端不可用时（404）面板明确显示「当前设置仅保存在本机 localStorage」，不伪装成已持久化。
+
+## 6. `memory_types` 语义（前端已按契约发送）
+
+- 未配置 → 不发送该字段（后端按全类型处理）。
+- 关闭部分类型 → 发送允许类型的补集数组。
+- 全部关闭 / 暂停个人上下文 → `use_memory=false` 且 `memory_types=[]`（**不能发 `undefined`**，否则后端会当成「未配置=全类型」）。
+
+实测：只允许 `goal` 时，出站请求含 goal 记忆正文、不含 semantic 记忆正文；暂停后两类正文均不出站。
+
+## 7. 仍然存在的缺口 / 注意事项
+
+1. **单条记忆的「临时授权」**：`temporary_grants` 字段后端已返回，前端暂未做入口（下一轮）。
+2. **private 敏感级**：后端记忆敏感度目前为 `normal|sensitive`；前端「私人」只映射为远端收紧策略，不作为记忆字段写入。
+3. **远程模型的真实位置**：`runtime.scope` 只能判断地址，无法证明本机代理是否转发到远程；界面按后端 `reason` 原样展示，不做过度承诺。
+4. **未验证项**：真实模型（DeepSeek 等）下的语义质量、远程端点下 sensitive 的端到端出站，本轮只有假模型与本地端点证据。
+5. **多账号隔离**：本轮前端 E2E 使用单用户模式；多账号隔离由后端单元/HTTP 测试覆盖。
+
+## 8. 文档与实现的历史不一致（保留记录）
+
+`docs/` 早期版本里的 `/memory/create`、`/memory/list?types=`（复数）、`/proactive/unmute` 等与 `f2b54d4` 源码不一致。当前以本文件与 `docs/SIU_API_CONTRACT_2_1.md` 为准：
+
+- 写入：`POST /memory/add`
+- 列表：`GET /memory/list?type=&status=&limit=&offset=&q=`
+- 画像：`confirm / correct / delete / deny / suppress / suppressed / snapshot`
+- 主动提问：`queue / settings / next / answer / skip / mute / unmute`
+- 隐私：`GET|POST /privacy/settings`
