@@ -12,7 +12,7 @@
 | `store.list(limit=1000)` 作为权限全集 | 是（第 1001 条来源不可判） | 已修（按 ID 批量查询，无固定窗口） |
 | 来源无法解析 / 查询失败时默认放行 | 是 | 已修（fail-closed） |
 | 旧前端把"禁止参与"退回软删除、否认退回本地账本、永久静音退回 3650 天 | 是 | 已移除，改为明确提示升级 |
-| CI 在 Windows 上实际失败 | 是（`UnicodeEncodeError`） | 已修（ASCII 输出 + UTF-8 环境） |
+| CI 在 Windows 上实际失败 | 是（`UnicodeEncodeError`，根因是 `/chat` 里的中文 `strftime`） | 已修（`_today_cn()`，不再经过 locale） |
 | 发布报告含真实账号标识 | 是 | 已脱敏 |
 
 ## 1. 多来源派生信息
@@ -109,11 +109,23 @@ E2E 证据：`tests/e2e/e2e_2_1.py`，输出摘要 `pass=26 fail=0`。
 
 ## 8. CI
 
-GitHub Actions（windows-latest, Python 3.10）在 `2fb9852` 上曾因测试里的中文 `print` 在 cp1252 控制台抛 `UnicodeEncodeError` 失败。
+GitHub Actions（windows-latest, Python 3.10）在 `2fb9852` 上即已失败。分支推送后共跑了三轮：
 
-- 修复：该测试输出改为 ASCII；工作流测试步骤加 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1`。
-- 本分支推送后重新运行，结果见 GitHub Actions 页面（`CI` workflow）。
-- 状态：**通过**（`feature/siu-2.1.1-privacy-hardening` 的运行记录）。
+| 运行 | 提交 | 结果 | 失败点 |
+|---|---|---|---|
+| 47155442470 | `5b3a7e8` | failure | 测试输出编码 |
+| 47156395352 | `f5cb729` | failure | `UnicodeEncodeError` 仍出现；`test_provenance_http` 两例 `RemoteDisconnected` |
+| 47158970778 | `9afcd0a` | **success** | — |
+
+第三轮的根因不是假模型监听/回环地址，而是 **`/chat` 处理线程在构造系统提示时崩溃**，连接被直接关闭：
+
+- `siu_deepseek_proxy.py` 用 `datetime.now().strftime("%Y年%m月%d日 %A")` 生成中文日期。Windows runner 的 locale 编码为 cp1252，`strftime` 遇到格式串里的中文字面量抛 `UnicodeEncodeError: 'locale' codec can't encode character '\u5e74'`，请求线程直接异常退出，客户端看到的就是 `RemoteDisconnected`。
+- 修复：新增 `_today_cn()`，用整数拼接日期与中文星期表，完全不经过 `strftime`；`/chat` 与日记提示两处调用统一替换（`9afcd0a`）。
+- 另外保留前一轮的两项防御：测试里的中文 `print` 改为 ASCII；工作流测试步骤加 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1`。
+
+最终 CI（https://github.com/boendavid03-web/siu/actions/runs/47158970778）全部步骤 success：Python syntax、JavaScript syntax、Unit tests（`Ran 148 tests … OK`）、Privacy scan（`clean: 111 files scanned`）。
+
+- 状态：**通过**（`9afcd0a`）。
 
 ## 9. 数据迁移与回滚
 
