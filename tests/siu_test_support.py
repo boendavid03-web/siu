@@ -84,7 +84,10 @@ class LiveServer:
             headers["Content-Type"] = "application/json"
         if token:
             headers["X-SIU-Token"] = token
-        req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        # 路径里的中文查询参数需要百分号编码（http.client 只接受 ASCII 请求行）
+        from urllib.parse import quote
+        safe = path if path.isascii() else quote(path, safe="/?=&:")
+        req = urllib.request.Request(self.base + safe, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
                 payload = resp.read()

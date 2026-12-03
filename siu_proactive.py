@@ -1,0 +1,769 @@
+# -*- coding: utf-8 -*-
+"""SIU 2.0 主动理解引擎（认知层）。
+
+严格按 ``docs/SIU_API_CONTRACT_2.md`` 第 3 节实现：
+
+- 仅标准库；SQLite 表：``proactive_questions / proactive_settings / proactive_mutes``。
+- 所有读写强制按 ``user_id`` 隔离。
+- 不调用 LLM：候选问题来自模板 + 规则；评分逐项可解释（``score_parts`` 全量返回）。
+  预留 ``llm_hook=None`` 参数，默认不使用。
+- ``memory_store`` 按契约 §1.2 的方法名做 duck-typing 调用（list / search / add），
+  缺失或方法不存在时优雅降级：只靠 ``user_model`` 生成候选。
+
+公开方法签名（契约固定，勿改）::
+
+    pe = ProactiveEngine(db_path, user_id, user_model, memory_store, *, llm_hook=None)
+    pe.settings() / pe.update_settings({...})
+    pe.generate_candidates(now=None) -> list[dict]
+    pe.select_next(now=None) -> dict | None
+    pe.answer(qid, answer_text, *, auto_save=None) -> dict
+    pe.skip(qid) / pe.mute_topic(topic, days=30) / pe.queue() -> dict
+"""
+
+import json
+import os
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timedelta
+
+# ---------------------------------------------------------------------------
+# 常量
+# ---------------------------------------------------------------------------
+
+DEFAULT_SETTINGS = {
+    "enabled": True,
+    "max_per_day": 3,
+    "quiet_start": "23:00",
+    "quiet_end": "07:00",
+    "allow_topics": [],
+    "block_topics": [],
+    "auto_save": True,
+    "require_confirm": False,
+    "paused": False,
+}
+
+_SETTING_KEYS = set(DEFAULT_SETTINGS.keys())
+
+#: 画像维度 -> 记忆类型（answer 落记忆时使用）
+DIM_TO_MEMORY_TYPE = {
+    "basic": "preference",
+    "role": "semantic",
+    "interest_long": "semantic",
+    "interest_short": "semantic",
+    "project": "task",
+    "goal_long": "goal",
+    "goal_short": "goal",
+    "skill": "preference",
+    "habit": "preference",
+    "interaction_pref": "preference",
+    "idea": "semantic",
+    "experience": "episodic",
+}
+
+#: 评分权重（契约 §3，透明固定）
+WEIGHTS = {
+    "relevance": 0.30,
+    "gain": 0.25,
+    "time": 0.15,
+    "help": 0.10,
+    "cost": 0.15,
+    "privacy": 0.10,
+    "answered": 0.20,
+}
+
+#: 各候选来源的规则打分基线（各项 0..1）
+_SOURCE_PARTS = {
+    "gap":            {"relevance": 0.70, "gain": 0.90, "time": 0.40, "help": 0.60,
+                       "cost": 0.20, "privacy": 0.10},
+    "stale":          {"relevance": 0.60, "gain": 0.50, "time": 0.30, "help": 0.55,
+                       "cost": 0.20, "privacy": 0.10},
+    "long_goal":      {"relevance": 0.70, "gain": 0.60, "time": 0.50, "help": 0.70,
+                       "cost": 0.20, "privacy": 0.10},
+    "repeated_topic": {"relevance": 0.70, "gain": 0.40, "time": 0.70, "help": 0.50,
+                       "cost": 0.25, "privacy": 0.15},
+    "unfinished_task": {"relevance": 0.60, "gain": 0.50, "time": 0.60, "help": 0.80,
+                        "cost": 0.20, "privacy": 0.10},
+}
+
+PRIORITY_BY_PRIORITY = {"P0": 0.9, "P1": 0.6, "P2": 0.3}
+
+
+def _uid(prefix):
+    return prefix + "_" + uuid.uuid4().hex
+
+
+def _now_iso(now=None):
+    dt = now if isinstance(now, datetime) else datetime.now()
+    return dt.replace(microsecond=0).isoformat()
+
+
+def _today(now=None):
+    dt = now if isinstance(now, datetime) else datetime.now()
+    return dt.date().isoformat()
+
+
+def _parse_hhmm(s):
+    try:
+        h, m = str(s).split(":")
+        return int(h) * 60 + int(m)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _parse_dt(s):
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(s))
+        return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
+    except ValueError:
+        return None
+
+
+class ProactiveEngine:
+    """主动提问引擎；按 ``user_id`` 强制隔离。"""
+
+    def __init__(self, db_path, user_id, user_model, memory_store, *, llm_hook=None):
+        if not user_id or not str(user_id).strip():
+            raise ValueError("user_id 必填，不能为空")
+        self.db_path = str(db_path)
+        self.user_id = str(user_id)
+        self.user_model = user_model
+        self.memory_store = memory_store
+        self.llm_hook = llm_hook  # 预留；默认不调用
+        self._lock = threading.RLock()
+        self._conn = None
+        self._ensure_dir()
+        self._init_schema()
+
+    # ------------------------------------------------------------------
+    # 连接与建表
+    # ------------------------------------------------------------------
+
+    def _ensure_dir(self):
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+
+    def _connect(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA foreign_keys = ON")
+        return self._conn
+
+    def _init_schema(self):
+        with self._lock:
+            conn = self._connect()
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS proactive_settings (
+                    user_id        TEXT PRIMARY KEY,
+                    enabled        INTEGER NOT NULL DEFAULT 1,
+                    max_per_day    INTEGER NOT NULL DEFAULT 3,
+                    quiet_start    TEXT NOT NULL DEFAULT '23:00',
+                    quiet_end      TEXT NOT NULL DEFAULT '07:00',
+                    allow_topics   TEXT NOT NULL DEFAULT '[]',
+                    block_topics   TEXT NOT NULL DEFAULT '[]',
+                    auto_save      INTEGER NOT NULL DEFAULT 1,
+                    require_confirm INTEGER NOT NULL DEFAULT 0,
+                    paused         INTEGER NOT NULL DEFAULT 0,
+                    updated_at     TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS proactive_questions (
+                    qid            TEXT PRIMARY KEY,
+                    user_id        TEXT NOT NULL,
+                    question       TEXT NOT NULL,
+                    why            TEXT,
+                    topic          TEXT,
+                    expected_update TEXT,
+                    type           TEXT,
+                    score          REAL,
+                    score_parts    TEXT,
+                    status         TEXT NOT NULL DEFAULT 'pending',
+                    answer         TEXT,
+                    created_at     TEXT NOT NULL,
+                    asked_on       TEXT,
+                    answered_at    TEXT,
+                    ask_count      INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_pq_user
+                    ON proactive_questions(user_id, status);
+                CREATE INDEX IF NOT EXISTS idx_pq_topic
+                    ON proactive_questions(user_id, topic);
+
+                CREATE TABLE IF NOT EXISTS proactive_mutes (
+                    mute_id     TEXT PRIMARY KEY,
+                    user_id     TEXT NOT NULL,
+                    topic       TEXT NOT NULL,
+                    until_at    TEXT,
+                    created_at  TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mute_user
+                    ON proactive_mutes(user_id, topic);
+                """
+            )
+            conn.commit()
+
+    # ------------------------------------------------------------------
+    # 通用 duck-typing 降级调用
+    # ------------------------------------------------------------------
+
+    def _call_model(self, name, *args, **kwargs):
+        if self.user_model is None:
+            return None
+        fn = getattr(self.user_model, name, None)
+        if not callable(fn):
+            return None
+        try:
+            return fn(*args, **kwargs)
+        except Exception:
+            return None
+
+    def _call_memory(self, name, *args, **kwargs):
+        if self.memory_store is None:
+            return None
+        fn = getattr(self.memory_store, name, None)
+        if not callable(fn):
+            return None
+        try:
+            return fn(*args, **kwargs)
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------------
+    # 设置
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _coerce_settings(raw):
+        s = dict(DEFAULT_SETTINGS)
+        if not isinstance(raw, dict):
+            return s
+        for k, v in raw.items():
+            if k not in _SETTING_KEYS:
+                continue
+            if k in ("allow_topics", "block_topics"):
+                s[k] = [str(x) for x in (v or [])]
+            elif k in ("enabled", "auto_save", "require_confirm", "paused"):
+                s[k] = bool(v)
+            elif k == "max_per_day":
+                try:
+                    s[k] = max(0, int(v))
+                except (TypeError, ValueError):
+                    s[k] = DEFAULT_SETTINGS["max_per_day"]
+            else:
+                s[k] = str(v)
+        return s
+
+    def settings(self):
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT * FROM proactive_settings WHERE user_id = ?",
+                (self.user_id,),
+            ).fetchone()
+        if row is None:
+            return dict(DEFAULT_SETTINGS)
+        d = dict(row)
+        for arr in ("allow_topics", "block_topics"):
+            try:
+                d[arr] = json.loads(d.get(arr) or "[]")
+            except (ValueError, TypeError):
+                d[arr] = []
+        for b in ("enabled", "auto_save", "require_confirm", "paused"):
+            d[b] = bool(d[b])
+        d["max_per_day"] = int(d["max_per_day"])
+        return self._coerce_settings(d)
+
+    def update_settings(self, patch):
+        patch = self._coerce_settings(patch or {})
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                """
+                INSERT INTO proactive_settings
+                    (user_id, enabled, max_per_day, quiet_start, quiet_end,
+                     allow_topics, block_topics, auto_save, require_confirm, paused,
+                     updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    max_per_day = excluded.max_per_day,
+                    quiet_start = excluded.quiet_start,
+                    quiet_end = excluded.quiet_end,
+                    allow_topics = excluded.allow_topics,
+                    block_topics = excluded.block_topics,
+                    auto_save = excluded.auto_save,
+                    require_confirm = excluded.require_confirm,
+                    paused = excluded.paused,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    self.user_id, int(patch["enabled"]), patch["max_per_day"],
+                    patch["quiet_start"], patch["quiet_end"],
+                    json.dumps(patch["allow_topics"], ensure_ascii=False),
+                    json.dumps(patch["block_topics"], ensure_ascii=False),
+                    int(patch["auto_save"]), int(patch["require_confirm"]),
+                    int(patch["paused"]), _now_iso(),
+                ),
+            )
+            conn.commit()
+        return self.settings()
+
+    # ------------------------------------------------------------------
+    # 评分
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _score(parts):
+        p = parts
+        score = (
+            WEIGHTS["relevance"] * p["relevance"]
+            + WEIGHTS["gain"] * p["gain"]
+            + WEIGHTS["time"] * p["time"]
+            + WEIGHTS["help"] * p["help"]
+            - WEIGHTS["cost"] * p["cost"]
+            - WEIGHTS["privacy"] * p["privacy"]
+            - WEIGHTS["answered"] * p["answered"]
+        )
+        return round(max(0.0, min(1.0, score)), 4)
+
+    def _already_asked(self, topic):
+        """同主题是否已经被问过（answered / skipped）。"""
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS n FROM proactive_questions
+                WHERE user_id = ? AND topic = ? AND status IN ('answered', 'skipped')
+                """,
+                (self.user_id, topic),
+            ).fetchone()
+        return row is not None and row["n"] > 0
+
+    # ------------------------------------------------------------------
+    # 候选来源
+    # ------------------------------------------------------------------
+
+    def _build_candidate(self, ctype, question, why, topic, expected_update, parts, now):
+        parts = dict(parts)
+        parts["answered"] = 1.0 if self._already_asked(topic) else 0.0
+        score = self._score(parts)
+        return {
+            "id": _uid("q"),
+            "question": question,
+            "why": why,
+            "topic": topic,
+            "expected_update": expected_update or {},
+            "score": score,
+            "score_parts": parts,
+            "type": ctype,
+            "_created_at": _now_iso(now),
+        }
+
+    def _candidates_from_gaps(self, now):
+        gaps = self._call_model("gaps") or []
+        out = []
+        for g in gaps:
+            dim = g.get("dimension")
+            topic = dim
+            expected = {"dimension": dim, "key": g.get("key"), "label": g.get("question")}
+            parts = dict(_SOURCE_PARTS["gap"])
+            parts["gain"] = PRIORITY_BY_PRIORITY.get(g.get("priority"), 0.5)
+            out.append(self._build_candidate(
+                "gap", g.get("question", ""),
+                "画像缺少 %s 维度的信息，需要主动补全" % dim,
+                topic, expected, parts, now,
+            ))
+        return out
+
+    def _candidates_from_stale(self, now):
+        stale = self._call_model("stale", days=30) or []
+        out = []
+        for e in stale:
+            dim = e.get("dimension")
+            if dim == "goal_long":
+                continue  # 长期目标单独走 long_goal 来源
+            topic = dim
+            expected = {"dimension": dim, "key": e.get("key")}
+            question = "关于「%s」，最近有什么新的进展吗？" % e.get("key", dim)
+            out.append(self._build_candidate(
+                "stale", question,
+                "这条画像已经超过 30 天没有更新，需要确认是否仍然成立",
+                topic, expected, dict(_SOURCE_PARTS["stale"]), now,
+            ))
+        return out
+
+    def _candidates_from_long_goals(self, now):
+        stale = self._call_model("stale", days=30) or []
+        out = []
+        for e in stale:
+            if e.get("dimension") != "goal_long":
+                continue
+            expected = {"dimension": "goal_long", "key": e.get("key")}
+            out.append(self._build_candidate(
+                "long_goal", "你的长期目标「%s」现在推进到哪一步了？" % e.get("key", ""),
+                "长期目标 30 天以上未更新，需要跟进完成情况",
+                "goal_long", expected,
+                dict(_SOURCE_PARTS["long_goal"]), now,
+            ))
+        return out
+
+    def _candidates_from_memory(self, now):
+        out = []
+        week_ago = (now or datetime.now()) - timedelta(days=7)
+        since_iso = week_ago.replace(microsecond=0).isoformat()
+
+        # 高频重复主题：7 天内同一主题 >=3 次
+        listing = self._call_memory("list", types=None, status="active",
+                                    limit=100, since=since_iso)
+        items = []
+        if isinstance(listing, dict):
+            items = listing.get("items") or []
+        elif isinstance(listing, list):
+            items = listing
+
+        topic_count = {}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            entities = it.get("entities") or []
+            if isinstance(entities, str):
+                try:
+                    entities = json.loads(entities)
+                except (ValueError, TypeError):
+                    entities = []
+            topic = entities[0] if entities else (it.get("content") or "")[:12]
+            topic = str(topic).strip()
+            if topic:
+                topic_count[topic] = topic_count.get(topic, 0) + 1
+
+        for topic, cnt in topic_count.items():
+            if cnt < 3:
+                continue
+            parts = dict(_SOURCE_PARTS["repeated_topic"])
+            parts["relevance"] = min(1.0, 0.5 + 0.1 * cnt)
+            out.append(self._build_candidate(
+                "repeated_topic", "你最近多次提到「%s」，希望我重点记住它吗？" % topic,
+                "近 7 天内该主题出现 %d 次，属于高频关注点" % cnt,
+                topic, {"dimension": "interest_short", "key": topic},
+                parts, now,
+            ))
+
+        # 未完成任务：task 类型超过 7 天未更新
+        tasks = self._call_memory("list", types=["task"], status="active", limit=100)
+        task_items = []
+        if isinstance(tasks, dict):
+            task_items = tasks.get("items") or []
+        elif isinstance(tasks, list):
+            task_items = tasks
+
+        for it in task_items:
+            if not isinstance(it, dict):
+                continue
+            updated = _parse_dt(it.get("updated_at") or it.get("created_at"))
+            if updated is not None and updated >= week_ago:
+                continue
+            content = str(it.get("content") or it.get("memory_id") or "未命名任务")
+            parts = dict(_SOURCE_PARTS["unfinished_task"])
+            out.append(self._build_candidate(
+                "unfinished_task", "任务「%s」最近还在推进吗？" % content[:30],
+                "该任务超过 7 天未更新，可能已经搁置",
+                "task:" + content[:12],
+                {"dimension": "project", "key": content[:30]},
+                parts, now,
+            ))
+        return out
+
+    def generate_candidates(self, now=None):
+        now = now or datetime.now()
+        if now.tzinfo is not None:
+            now = now.replace(tzinfo=None)
+        candidates = []
+        candidates += self._candidates_from_gaps(now)
+        candidates += self._candidates_from_stale(now)
+        candidates += self._candidates_from_long_goals(now)
+        candidates += self._candidates_from_memory(now)
+
+        # 主题黑白名单 / 静音主题在候选生成阶段即过滤，select_next 仍会复核
+        settings = self.settings()
+        eligible = []
+        for c in candidates:
+            allowed, _ = self._topic_allowed(c["topic"], settings)
+            if allowed:
+                eligible.append(c)
+        eligible.sort(key=lambda c: c["score"], reverse=True)
+        return eligible
+
+    # ------------------------------------------------------------------
+    # 过滤规则
+    # ------------------------------------------------------------------
+
+    def _muted_topics(self, now):
+        now = now or datetime.now()
+        if now.tzinfo is not None:
+            now = now.replace(tzinfo=None)
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(
+                "SELECT topic, until_at FROM proactive_mutes WHERE user_id = ?",
+                (self.user_id,),
+            ).fetchall()
+        active = set()
+        for r in rows:
+            until = _parse_dt(r["until_at"])
+            if until is None or until >= now:
+                active.add(r["topic"])
+        return active
+
+    def _topic_allowed(self, topic, settings):
+        if topic in settings["block_topics"]:
+            return False, "blocked_topic"
+        if settings["allow_topics"] and topic not in settings["allow_topics"]:
+            return False, "not_in_allowlist"
+        if topic in self._muted_topics(datetime.now()):
+            return False, "muted_topic"
+        return True, "ok"
+
+    def _in_quiet_hours(self, now, settings):
+        start = _parse_hhmm(settings["quiet_start"])
+        end = _parse_hhmm(settings["quiet_end"])
+        if start is None or end is None or start == end:
+            return False
+        cur = now.hour * 60 + now.minute
+        if start < end:  # 同日区间，如 01:00-06:00
+            return start <= cur < end
+        # 跨午夜，如 23:00-07:00：深夜或凌晨都算静默
+        return cur >= start or cur < end
+
+    def _asked_today_count(self, now):
+        today = _today(now)
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS n FROM proactive_questions
+                WHERE user_id = ? AND asked_on = ?
+                """,
+                (self.user_id, today),
+            ).fetchone()
+        return row["n"] if row else 0
+
+    # ------------------------------------------------------------------
+    # 候选落库 / 队列
+    # ------------------------------------------------------------------
+
+    def _persist_pending(self, candidates):
+        with self._lock:
+            conn = self._connect()
+            for c in candidates:
+                exists = conn.execute(
+                    """
+                    SELECT qid, status FROM proactive_questions
+                    WHERE user_id = ? AND topic = ? AND question = ?
+                    """,
+                    (self.user_id, c["topic"], c["question"]),
+                ).fetchone()
+                if exists is not None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO proactive_questions
+                        (qid, user_id, question, why, topic, expected_update, type,
+                         score, score_parts, status, created_at, ask_count)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0)
+                    """,
+                    (
+                        c["id"], self.user_id, c["question"], c["why"], c["topic"],
+                        json.dumps(c["expected_update"], ensure_ascii=False),
+                        c["type"], c["score"],
+                        json.dumps(c["score_parts"], ensure_ascii=False),
+                        c["_created_at"],
+                    ),
+                )
+            conn.commit()
+
+    @staticmethod
+    def _row_to_dict(row):
+        d = dict(row)
+        for arr in ("expected_update",):
+            try:
+                d[arr] = json.loads(d.get(arr) or "{}")
+            except (ValueError, TypeError):
+                d[arr] = {}
+        try:
+            d["score_parts"] = json.loads(d.get("score_parts") or "{}")
+        except (ValueError, TypeError):
+            d["score_parts"] = {}
+        return d
+
+    # ------------------------------------------------------------------
+    # 对外：选下一个问题
+    # ------------------------------------------------------------------
+
+    def select_next(self, now=None):
+        now = now or datetime.now()
+        if now.tzinfo is not None:
+            now = now.replace(tzinfo=None)
+        settings = self.settings()
+
+        if not settings["enabled"]:
+            return {"candidate": None, "reason": "disabled"}
+        if settings["paused"]:
+            return {"candidate": None, "reason": "paused"}
+        if self._in_quiet_hours(now, settings):
+            return {"candidate": None, "reason": "quiet_hours"}
+        if self._asked_today_count(now) >= settings["max_per_day"]:
+            return {"candidate": None, "reason": "daily_quota_exhausted"}
+
+        candidates = self.generate_candidates(now)
+        self._persist_pending(candidates)
+
+        chosen = None
+        for c in candidates:
+            allowed, reason = self._topic_allowed(c["topic"], settings)
+            if allowed:
+                chosen = c
+                break
+            c["_reject_reason"] = reason
+
+        if chosen is None:
+            return {"candidate": None, "reason": "no_eligible_candidate"}
+
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                """
+                UPDATE proactive_questions
+                   SET asked_on = ?, ask_count = ask_count + 1
+                 WHERE user_id = ? AND qid = ?
+                """,
+                (_today(now), self.user_id, chosen["id"]),
+            )
+            conn.commit()
+        return {"candidate": chosen, "reason": "ok"}
+
+    # ------------------------------------------------------------------
+    # 对外：回答 / 跳过 / 静音 / 队列
+    # ------------------------------------------------------------------
+
+    def _load_question(self, qid):
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT * FROM proactive_questions WHERE qid = ? AND user_id = ?",
+                (qid, self.user_id),
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def answer(self, qid, answer_text, *, auto_save=None):
+        question = self._load_question(qid)
+        if question is None:
+            raise KeyError("问题不存在或不属于当前用户: %s" % qid)
+        answer_text = "" if answer_text is None else str(answer_text)
+        settings = self.settings()
+        do_auto_save = settings["auto_save"] if auto_save is None else bool(auto_save)
+
+        saved_memory_ids = []
+        expected = question.get("expected_update") or {}
+        dim = expected.get("dimension")
+        key = expected.get("key")
+
+        # 1) 回答转记忆候选（duck-typing；memory_store 缺失时优雅降级）
+        if do_auto_save and answer_text.strip():
+            mtype = DIM_TO_MEMORY_TYPE.get(dim, "semantic")
+            entities = [question["topic"]] if question.get("topic") else None
+            mem = self._call_memory(
+                "add", mtype, answer_text,
+                structured={"proactive_qid": qid, "topic": question.get("topic")},
+                source="proactive", entities=entities,
+                confidence=0.7, importance=0.6,
+            )
+            if isinstance(mem, dict):
+                mid = mem.get("memory_id") or mem.get("id")
+                if mid:
+                    saved_memory_ids.append(mid)
+
+        # 2) 同步用户模型（新增 / 更新维度条目）
+        profile_updates = []
+        if dim and key and answer_text.strip():
+            confirmed = not settings["require_confirm"]
+            entry = self._call_model(
+                "upsert", dim, key, answer_text,
+                source="user", memory_ids=saved_memory_ids,
+                confidence=0.7, confirmed=confirmed,
+            )
+            if isinstance(entry, dict):
+                profile_updates.append(entry)
+
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                """
+                UPDATE proactive_questions
+                   SET status = 'answered', answer = ?, answered_at = ?
+                 WHERE qid = ? AND user_id = ?
+                """,
+                (answer_text, _now_iso(), qid, self.user_id),
+            )
+            conn.commit()
+
+        return {"saved_memory_ids": saved_memory_ids, "profile_updates": profile_updates}
+
+    def skip(self, qid):
+        question = self._load_question(qid)
+        if question is None:
+            raise KeyError("问题不存在或不属于当前用户: %s" % qid)
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                "UPDATE proactive_questions SET status = 'skipped' "
+                "WHERE qid = ? AND user_id = ?",
+                (qid, self.user_id),
+            )
+            conn.commit()
+        return True
+
+    def mute_topic(self, topic, days=30):
+        topic = str(topic).strip()
+        if not topic:
+            raise ValueError("topic 不能为空")
+        until = (datetime.now() + timedelta(days=days)).replace(microsecond=0).isoformat()
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                """
+                INSERT INTO proactive_mutes (mute_id, user_id, topic, until_at, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (_uid("m"), self.user_id, topic, until, _now_iso()),
+            )
+            conn.commit()
+        return True
+
+    def queue(self):
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(
+                "SELECT * FROM proactive_questions WHERE user_id = ? "
+                "ORDER BY created_at ASC",
+                (self.user_id,),
+            ).fetchall()
+            mute_rows = conn.execute(
+                "SELECT * FROM proactive_mutes WHERE user_id = ? ORDER BY created_at ASC",
+                (self.user_id,),
+            ).fetchall()
+        grouped = {"pending": [], "answered": [], "skipped": []}
+        for r in rows:
+            d = self._row_to_dict(r)
+            grouped.setdefault(d["status"], []).append(d)
+        muted = [self._row_to_dict(r) for r in mute_rows]
+        return {
+            "pending": grouped.get("pending", []),
+            "answered": grouped.get("answered", []),
+            "skipped": grouped.get("skipped", []),
+            "muted": muted,
+        }

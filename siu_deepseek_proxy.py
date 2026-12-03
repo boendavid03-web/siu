@@ -3407,6 +3407,62 @@ def _account_ids() -> list:
         return [str(a.get("id") or "") for a in (_auth_data().get("accounts") or []) if a.get("id")]
 
 
+# ---------- 2.0 认知层存储：每个账号一个独立 SQLite 文件（本地、可整体删除/导出） ----------
+USER_DATA_DIR = Path(__file__).resolve().parent / "user_memory"
+_STORES = {}
+_STORES_LOCK = threading.RLock()
+
+
+def _user_data_path(user_id: str, name: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", str(user_id or "")) or "guest"
+    d = USER_DATA_DIR / safe
+    d.mkdir(parents=True, exist_ok=True)
+    return d / (name + ".db")
+
+
+def _memory_store(user_id: str):
+    """懒加载记忆引擎；未安装 siu_memory 时返回 None（接口层转 503）。"""
+    from siu_memory import MemoryStore  # 延迟导入，缺失时由调用方捕获
+    key = ("mem", user_id)
+    with _STORES_LOCK:
+        if key not in _STORES:
+            _STORES[key] = MemoryStore(_user_data_path(user_id, "memory"), user_id)
+        return _STORES[key]
+
+
+def _user_model_store(user_id: str):
+    from siu_user_model import UserModelStore
+    key = ("um", user_id)
+    with _STORES_LOCK:
+        if key not in _STORES:
+            _STORES[key] = UserModelStore(_user_data_path(user_id, "memory"), user_id)
+        return _STORES[key]
+
+
+def _proactive_engine(user_id: str):
+    from siu_proactive import ProactiveEngine
+    key = ("pe", user_id)
+    with _STORES_LOCK:
+        if key not in _STORES:
+            _STORES[key] = ProactiveEngine(_user_data_path(user_id, "memory"), user_id,
+                                           _user_model_store(user_id), _memory_store(user_id))
+        return _STORES[key]
+
+
+MEMORY_TYPES = ("semantic", "episodic", "preference", "goal", "task", "reflection", "interaction")
+
+
+def _clamp01(value, default: float) -> float:
+    """把请求里的 0..1 数值夹紧；非法值回落默认，避免 NaN/越界写进记忆重要度。"""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return default
+    if f != f:  # NaN
+        return default
+    return max(0.0, min(1.0, f))
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -3496,6 +3552,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.rfile.read(min(n, 1024 * 1024))
         except (ValueError, OSError):
             pass
+
+    def _json_body(self, limit: int = 1024 * 1024):
+        """读取 JSON 对象请求体；返回 (data, error)。"""
+        try:
+            n = int(self.headers.get("Content-Length", "0") or 0)
+            if n > limit:
+                return None, "body too large"
+            data = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+            if not isinstance(data, dict):
+                return None, "body must be a JSON object"
+            return data, ""
+        except (ValueError, json.JSONDecodeError) as e:
+            return None, str(e)[:120]
+
+    def _cognitive(self, builder, uid):
+        """构造认知层对象；模块缺失/初始化失败时返回 (None, 错误文案)。"""
+        try:
+            return builder(uid), ""
+        except ImportError as e:
+            return None, "认知层模块未安装：%s" % e
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[cognitive] 初始化失败：%r\n" % (e,))
+            return None, "认知层初始化失败：%s" % str(e)[:120]
 
     def _serve_avatar(self, rel: str):
         """提供 avatars 目录下的头像图片；拒绝目录穿越与非白名单类型。"""
@@ -3821,6 +3900,124 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "status": RAIN_QR["status"], "qr": RAIN_QR["qr"],
                              "message": RAIN_QR["message"], "user": RAIN_QR["user"],
                              "logged_in": bool(_rain_session())})
+
+        # ---------- 个人记忆（Phase 1）----------
+        elif path == "/memory/list":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store, err = self._cognitive(_memory_store, uid)
+            if not store:
+                self._json(503, {"ok": False, "error": err})
+                return
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            types = [t for t in ((q.get("types") or q.get("type") or [""])[0] or "").split(",") if t]
+            try:
+                limit = max(1, min(500, int((q.get("limit") or ["50"])[0])))
+                offset = max(0, int((q.get("offset") or ["0"])[0]))
+            except ValueError:
+                limit, offset = 50, 0
+            res = store.list(types=types or None, status=(q.get("status") or ["active"])[0] or "active",
+                             limit=limit, offset=offset, q=(q.get("q") or [""])[0] or None)
+            self._json(200, {"ok": True, **res})
+        elif path == "/memory/search":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store, err = self._cognitive(_memory_store, uid)
+            if not store:
+                self._json(503, {"ok": False, "error": err})
+                return
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            types = [t for t in ((q.get("types") or [""])[0] or "").split(",") if t]
+            try:
+                budget = max(100, min(8000, int((q.get("token_budget") or ["1200"])[0])))
+                limit = max(1, min(100, int((q.get("limit") or ["20"])[0])))
+            except ValueError:
+                budget, limit = 1200, 20
+            res = store.search((q.get("q") or [""])[0], types=types or None,
+                               limit=limit, token_budget=budget)
+            self._json(200, {"ok": True, **res})
+        elif path == "/memory/stats":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store, err = self._cognitive(_memory_store, uid)
+            if not store:
+                self._json(503, {"ok": False, "error": err})
+                return
+            self._json(200, {"ok": True, **(store.stats() or {})})
+        elif path == "/memory/export":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store, err = self._cognitive(_memory_store, uid)
+            if not store:
+                self._json(503, {"ok": False, "error": err})
+                return
+            self._json(200, {"ok": True, "data": store.export_all()})
+        elif path == "/memory/history":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store, err = self._cognitive(_memory_store, uid)
+            if not store:
+                self._json(503, {"ok": False, "error": err})
+                return
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            self._json(200, {"ok": True, "items": store.get_history((q.get("memory_id") or [""])[0])})
+
+        # ---------- AI 眼中的我（Phase 2）----------
+        elif path == "/profile/snapshot":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            um, err = self._cognitive(_user_model_store, uid)
+            if not um:
+                self._json(503, {"ok": False, "error": err})
+                return
+            self._json(200, {"ok": True, **um.snapshot()})
+        elif path == "/profile/history":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            um, err = self._cognitive(_user_model_store, uid)
+            if not um:
+                self._json(503, {"ok": False, "error": err})
+                return
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            self._json(200, {"ok": True, "items": um.history(
+                (q.get("entry_id") or [None])[0], since=(q.get("since") or [None])[0])})
+        elif path == "/profile/timeline":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            um, err = self._cognitive(_user_model_store, uid)
+            if not um:
+                self._json(503, {"ok": False, "error": err})
+                return
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            try:
+                days = max(1, min(3650, int((q.get("days") or ["30"])[0])))
+            except ValueError:
+                days = 30
+            self._json(200, {"ok": True, "items": um.timeline(days=days)})
+        elif path == "/profile/gaps":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            um, err = self._cognitive(_user_model_store, uid)
+            if not um:
+                self._json(503, {"ok": False, "error": err})
+                return
+            self._json(200, {"ok": True, "items": um.gaps()})
+
+        # ---------- 主动提问（Phase 3）----------
+        elif path == "/proactive/queue":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            pe, err = self._cognitive(_proactive_engine, uid)
+            if not pe:
+                self._json(503, {"ok": False, "error": err})
+                return
+            self._json(200, {"ok": True, **pe.queue()})
+        elif path == "/proactive/next":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            pe, err = self._cognitive(_proactive_engine, uid)
+            if not pe:
+                self._json(503, {"ok": False, "error": err})
+                return
+            sel = pe.select_next()
+            self._json(200, {"ok": True, "candidate": (sel or {}).get("candidate"),
+                             "reason": (sel or {}).get("reason", "")})
+        elif path == "/proactive/settings":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            pe, err = self._cognitive(_proactive_engine, uid)
+            if not pe:
+                self._json(503, {"ok": False, "error": err})
+                return
+            self._json(200, {"ok": True, "settings": pe.settings()})
         else:
             self._json(404, {"error": "not found"})
 
@@ -4629,6 +4826,214 @@ class Handler(BaseHTTPRequestHandler):
             result = jwxt_login_and_grab(username, password, target_url)
             self._json(200, result)
             return
+        # ---------- 个人记忆写操作（Phase 1）----------
+        if path.startswith("/memory/") or path.startswith("/profile/") or path.startswith("/proactive/"):
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            data, berr = self._json_body(4 * 1024 * 1024)
+            if data is None:
+                self._json(400, {"ok": False, "error": "请求体格式不正确：" + berr})
+                return
+            # 一律忽略请求体里的 user_id，只认会话身份（越权防护）
+            if path == "/memory/add":
+                store, err = self._cognitive(_memory_store, uid)
+                if not store:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                mtype = str(data.get("memory_type") or "semantic").strip()
+                content = str(data.get("content") or "").strip()
+                if mtype not in MEMORY_TYPES:
+                    self._json(400, {"ok": False, "error": "memory_type 不合法"})
+                    return
+                if not content or len(content) > 2000:
+                    self._json(400, {"ok": False, "error": "content 需要 1–2000 字"})
+                    return
+                try:
+                    row = store.add(mtype, content,
+                                    importance=_clamp01(data.get("importance"), 0.6),
+                                    confidence=_clamp01(data.get("confidence"), 0.9),
+                                    sensitivity=str(data.get("sensitivity") or "normal"),
+                                    source=str(data.get("source") or "manual")[:40],
+                                    structured=data.get("structured") if isinstance(data.get("structured"), dict) else None,
+                                    supersedes=str(data.get("supersedes") or "") or None)
+                    # 显式替代：把旧记忆标记为 superseded（引擎的 add 只记录指针，状态由这里收口）
+                    old_id = str(data.get("supersedes") or "")
+                    if old_id:
+                        store.supersede(old_id, row["memory_id"])
+                        row = store.get(row["memory_id"]) or row
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"ok": False, "error": "写入失败：" + str(e)[:120]})
+                    return
+                self._json(200, {"ok": True, "memory": row})
+                return
+            if path == "/memory/update":
+                store, err = self._cognitive(_memory_store, uid)
+                if not store:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                mid = str(data.get("memory_id") or "")
+                if not mid:
+                    self._json(400, {"ok": False, "error": "缺少 memory_id"})
+                    return
+                fields = {}
+                if "content" in data:
+                    c = str(data.get("content") or "").strip()
+                    if not c or len(c) > 2000:
+                        self._json(400, {"ok": False, "error": "content 需要 1–2000 字"})
+                        return
+                    fields["content"] = c
+                if "importance" in data:
+                    fields["importance"] = _clamp01(data.get("importance"), 0.6)
+                if "sensitivity" in data:
+                    s = str(data.get("sensitivity") or "normal")
+                    if s not in ("normal", "private", "sensitive"):
+                        self._json(400, {"ok": False, "error": "sensitivity 不合法"})
+                        return
+                    fields["sensitivity"] = s
+                if "status" in data:
+                    st = str(data.get("status") or "")
+                    if st not in ("active", "deleted"):
+                        self._json(400, {"ok": False, "error": "status 只能是 active/deleted"})
+                        return
+                    fields["status"] = st
+                try:
+                    row = store.update(mid, **fields)
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"ok": False, "error": "更新失败：" + str(e)[:120]})
+                    return
+                if not row:
+                    self._json(404, {"ok": False, "error": "记忆不存在"})
+                    return
+                self._json(200, {"ok": True, "memory": row})
+                return
+            if path in ("/memory/delete", "/memory/restore"):
+                store, err = self._cognitive(_memory_store, uid)
+                if not store:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                mid = str(data.get("memory_id") or "")
+                if not mid:
+                    self._json(400, {"ok": False, "error": "缺少 memory_id"})
+                    return
+                ok = store.delete(mid, hard=bool(data.get("hard"))) if path.endswith("delete") else store.restore(mid)
+                self._json(200 if ok else 404, {"ok": bool(ok)})
+                return
+            if path == "/memory/import":
+                store, err = self._cognitive(_memory_store, uid)
+                if not store:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                payload = data.get("data")
+                if not isinstance(payload, dict):
+                    self._json(400, {"ok": False, "error": "data 必须是导出文件里的 data 对象"})
+                    return
+                try:
+                    res = store.import_all(payload, dry_run=bool(data.get("dry_run")))
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"ok": False, "error": "导入失败：" + str(e)[:120]})
+                    return
+                self._json(200, {"ok": True, **(res or {})})
+                return
+            if path == "/memory/migrate":
+                store, err = self._cognitive(_memory_store, uid)
+                if not store:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                try:
+                    from siu_memory.migration import migrate_state_memories
+                except Exception as e:  # noqa: BLE001
+                    self._json(503, {"ok": False, "error": "迁移模块不可用：%s" % str(e)[:100]})
+                    return
+                state = _read_json(_user_state_path(uid), {}) if uid else _read_json(STATE_PATH, {})
+                try:
+                    res = migrate_state_memories(store, state, dry_run=bool(data.get("dry_run")))
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"ok": False, "error": "迁移失败：" + str(e)[:120]})
+                    return
+                self._json(200, {"ok": True, **(res or {})})
+                return
+            if path == "/profile/confirm":
+                um, err = self._cognitive(_user_model_store, uid)
+                if not um:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                entry = um.confirm(str(data.get("entry_id") or ""))
+                self._json(200 if entry else 404, {"ok": bool(entry), "entry": entry})
+                return
+            if path == "/profile/correct":
+                um, err = self._cognitive(_user_model_store, uid)
+                if not um:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                value = str(data.get("value") or "").strip()
+                if not value:
+                    self._json(400, {"ok": False, "error": "缺少 value"})
+                    return
+                entry = um.correct(str(data.get("entry_id") or ""), value[:500])
+                self._json(200 if entry else 404, {"ok": bool(entry), "entry": entry})
+                return
+            if path == "/profile/delete":
+                um, err = self._cognitive(_user_model_store, uid)
+                if not um:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                ok = um.delete(str(data.get("entry_id") or ""), reason=str(data.get("reason") or "user")[:60])
+                self._json(200 if ok else 404, {"ok": bool(ok)})
+                return
+            if path == "/proactive/answer":
+                pe, err = self._cognitive(_proactive_engine, uid)
+                if not pe:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                qid = str(data.get("qid") or "")
+                answer = str(data.get("answer") or "").strip()
+                if not qid or not answer:
+                    self._json(400, {"ok": False, "error": "需要 qid 与 answer"})
+                    return
+                try:
+                    res = pe.answer(qid, answer[:2000], auto_save=data.get("auto_save"))
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"ok": False, "error": "保存失败：" + str(e)[:120]})
+                    return
+                self._json(200, {"ok": True, **(res or {})})
+                return
+            if path == "/proactive/skip":
+                pe, err = self._cognitive(_proactive_engine, uid)
+                if not pe:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                self._json(200, {"ok": bool(pe.skip(str(data.get("qid") or "")))})
+                return
+            if path == "/proactive/mute":
+                pe, err = self._cognitive(_proactive_engine, uid)
+                if not pe:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                topic = str(data.get("topic") or "").strip()
+                if not topic:
+                    self._json(400, {"ok": False, "error": "缺少 topic"})
+                    return
+                try:
+                    days = int(data.get("days") or 30)
+                except (TypeError, ValueError):
+                    days = 30
+                pe.mute_topic(topic[:40], days=max(1, min(3650, days)))
+                self._json(200, {"ok": True})
+                return
+            if path == "/proactive/settings":
+                pe, err = self._cognitive(_proactive_engine, uid)
+                if not pe:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                try:
+                    cur = pe.update_settings(data)
+                except Exception as e:  # noqa: BLE001
+                    self._json(400, {"ok": False, "error": str(e)[:120]})
+                    return
+                self._json(200, {"ok": True, "settings": cur})
+                return
+            self._json(404, {"ok": False, "error": "not found"})
+            return
+
         if path != "/chat":
             self._json(404, {"error": "not found"})
             return
@@ -4675,6 +5080,35 @@ class Handler(BaseHTTPRequestHandler):
             if mem_lines:
                 system += ("\n\n已记住（用户此前确认过的稳定事实与偏好，供理解语境，不要逐字复述）：\n"
                            + "\n".join(mem_lines))
+
+        # Phase 1：按需检索本地长期记忆（SQLite + FTS5），只把与当前话题相关的少量记忆注入，
+        # 替代"全量注入前 40 条"的旧做法。任何失败都静默降级，不影响对话。
+        memory_used = []
+        try:
+            chat_uid = str((_session_user(self.headers) or {}).get("id") or "")
+            if chat_uid and payload.get("use_memory", True):
+                store, _mem_err = self._cognitive(_memory_store, chat_uid)
+                if store:
+                    last_user_text = next((str(m.get("content") or "") for m in reversed(history)
+                                           if m.get("role") == "user"), "")
+                    text_for_search = str(payload.get("memory_query") or last_user_text)[:500]
+                    if text_for_search.strip():
+                        budget = int(payload.get("memory_budget") or 900)
+                        found = store.search(text_for_search, limit=6,
+                                             token_budget=max(200, min(3000, budget)))
+                        items = [it for it in (found.get("items") or []) if it.get("content")]
+                        if items:
+                            system += ("\n\n【本地长期记忆·按需检索】以下是从用户本机记忆库检索到的、与当前话题"
+                                       "最相关的 %d 条记录（按相关度+重要度排序）。只在与问题相关时参考，"
+                                       "不要逐字复述，不要编造记忆里没有的内容；与用户当前说法冲突时以用户当前说法为准：\n"
+                                       % len(items)
+                                       + "\n".join("- [%s] %s" % (it.get("memory_type", ""), str(it["content"])[:400])
+                                                   for it in items))
+                            memory_used = [{"memory_id": it.get("memory_id"),
+                                            "memory_type": it.get("memory_type"),
+                                            "content": str(it["content"])[:200]} for it in items]
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[chat] 记忆检索失败（已降级）：%r\n" % (e,))
 
         # 兴趣档案与推送设置：供模型了解已有兴趣、避免重复建档
         interests = payload.get("interests")
@@ -4840,6 +5274,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._sse({"context_append": "\n\n" + context_block})
             if new_refs:
                 self._sse({"file_refs": new_refs})
+            if memory_used:
+                self._sse({"memory_used": memory_used})
             last_finish = ""
             last_saw_done = False
             for _round in range(4):  # 最多 3 轮工具调用 + 1 轮作答

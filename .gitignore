@@ -88,3 +88,6 @@ packaging/*.zip
 
 # ---- 数据备份目录 ----
 _data_backups/
+
+# ---- 认知层数据库（每账号一个 SQLite，属个人数据）----
+user_memory/
