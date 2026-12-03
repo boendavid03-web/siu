@@ -134,29 +134,55 @@
 {
   "local_model": false,
   "budget": 3000,
-  "tokens": {"system": 1520, "memories": 210, "profile": 80, "schedule": 0, "timeline": 0, "total": 1810},
+  "tokens": {"system": 5056, "memories": 210, "profile": 80, "schedule": 400,
+             "timeline": 0, "interest": 200, "total": 890, "grand_total": 5946},
   "blocks": [
-    {"kind": "memory", "id": "m_...", "source": "sqlite", "why": "覆盖率 0.62；重要度 0.8"},
-    {"kind": "profile", "id": "goal_long:28Fall", "source": "profile", "why": "与当前问题同维度"}
+    {"kind": "memory", "id": "m_...", "source": "sqlite", "why": "覆盖率 0.62；类型 semantic；重要度 0.8",
+     "tokens": 26, "meta": {"memory_type": "semantic", "content": "前 200 字", "importance": 0.8}},
+    {"kind": "profile", "id": "goal_long:28Fall", "source": "profile", "why": "维度 goal_long；已确认",
+     "tokens": 18, "meta": {"dim": "goal_long", "confirmed": true}}
   ],
   "blocked": [
     {"kind": "memory", "id": "m_...", "reason": "remote_sensitive_memory"}
+  ],
+  "dropped": [
+    {"kind": "schedule", "id": "sc-17", "reason": "budget"}
   ]
 }
 ```
-- `blocks` 只列**真正进入 system 的内容**；`blocked` 只列**因隐私被剔除**的条目，且不含正文。
+- `blocks` 只列**真正进入 system 的内容**；`blocked` 只列**因隐私被剔除**的条目，且不含正文；`dropped` 是因预算被裁掉的条目（也不含正文）。
+- `blocks[].meta` 为可选补充（记忆块带 `memory_type/content/importance`，画像块带 `dim/confirmed`，时间线块带 `when/action`）；前端可忽略。
+- `tokens.total` 只统计上下文块（memory+profile+schedule+interest+timeline），`tokens.system` 是静态 system（人格/协议/工具说明）估算，`grand_total = system + total`。均按"CJK 1 字 1 token、其余 4 字符 1 token"启发式估算，不是计费口径。
 - `local_model` 由 `base_url` 判定：`127.0.0.1`/`localhost`/`::1` 为 true，其余（含无法解析）为 false。
+- 兼容：`memory_used` 继续发送（内容取自已进入 system 的记忆块），2.2 前不删。
 
 ---
 
-## 6. 上下文预览 `/context/*`（2.1 新增）
+## 6. 上下文预览 `/context/*`（2.1 新增，已实现）
 
 | 方法 | 路径 | 参数 | 响应 |
 |---|---|---|---|
-| GET | `/context/preview` | `q`, `budget?` | `{ok, context_used}`：不调用模型、不写库，只算"如果现在问 q 会注入什么" |
-| GET | `/context/sources` | — | `{ok, sources:[{kind,count,bytes}]}`：当前账号可用的上下文来源统计 |
+| POST | `/context/preview` | 与 `/chat` 相同的 JSON（至少 `messages`） | `{ok, local_model, system_extra, context_used, memory_used}` |
+| GET | `/context/sources` | — | `{ok, local_model, budget:{...}, sources:[...]}` |
 
-用途：前端调试面板、"为什么它记得/不记得"的可解释入口；测试用它验证预算与隐私，不需要真调模型。
+`/context/preview`：**不调用模型、不写库、不发 SSE**，返回"如果现在发这条消息，会往 system 里加什么"。前端可用它做"本次参考/为什么记得"面板的预览，测试可用它验证预算与隐私而无需 mock 模型。鉴权与 `/chat` 相同（需登录会话）。
+
+`/context/sources` 的 `sources[]` 实际形状（字段随 kind 变化）：
+```json
+[
+  {"kind": "memory", "source": "sqlite", "available": true,
+   "count": 12, "active": 11, "sensitive_active": 2,
+   "by_type": {"semantic": 5, "episodic": 4}, "db_bytes": 40960},
+  {"kind": "profile", "source": "profile", "available": true,
+   "count": 7, "by_dim": {"goal_long": 2, "interaction_pref": 1}},
+  {"kind": "schedule", "source": "state", "available": true,
+   "note": "由前端在 /chat 请求体里提供（payload.schedule）"},
+  {"kind": "interest", "source": "state", "available": true,
+   "note": "由前端在 /chat 请求体里提供（payload.interests）"}
+]
+```
+- `available:false` 时带 `error` 文案（认知层不可用），前端应显示"暂不可用"而不是 0。
+- `budget` 固定回显当前默认预算：`{total:3000, memory:900, profile:300, schedule:400, interest:200, timeline:200, max_memories:6}`。
 
 ---
 
@@ -192,3 +218,5 @@ filter_context_for_model(payload: dict, *, base_url: str, sensitive_texts: list[
 3. 删除记忆后：调用 `/memory/delete`，并**不要**再把该条塞回任何本地数组；区分"删除记忆"与"删除聊天记录"的文案。
 4. 冷启动：`/auth/me` 返回 `user.id=="u_local"` 时显示"本机"，不弹登录。
 5. 错误处理：403 `host not allowed` 显示"请用 127.0.0.1 打开"；503 显示"认知层未就绪"。
+6. 新课表/兴趣不要再单独拼进 system（后端已由 context builder 统一注入）：前端只需继续在 `/chat` 请求体里传 `schedule` / `interests`，否则这两块不会出现；重复传不会重复注入。
+7. 若要做"本次参考"调试面板：`POST /context/preview` 传与 `/chat` 相同的 body，直接渲染返回的 `context_used.blocks/blocked/dropped`；不需要真的发一条消息，也不消耗模型额度。
