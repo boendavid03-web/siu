@@ -69,7 +69,35 @@ res = build_context(
 
 > 说明：该轮 `memory tokens` 偏低是因为查询词只命中少数条目；预算上限的验证在 1000 条数据下仍然成立（单条 ≤400 字，最多 6 条，硬上限 6×~400≈600 tokens 正文 + 类型前缀）。
 
-## 7. 与 `/chat` 的接线（进行中）
+### 6.1 满负载压力（合成 store/profile，2026-12-03 实测）
+
+数据：500 条长记忆（每条约 360 字正文）+ 画像 12 条（goal_long/role 各 6）+ 时间线 20 条 + 课表 40 条 + 兴趣 30 条。
+
+| 指标 | 实测 | 预算 | 结论 |
+|---|---:|---:|---|
+| `tokens.memories` | 726 | 900 | 通过 |
+| `tokens.profile` | 298 | 300 | 通过 |
+| `tokens.schedule` | 400 | 400 | 通过 |
+| `tokens.interest` | 182 | 200 | 通过 |
+| `tokens.timeline` | 180 | 200 | 通过 |
+| `tokens.total` | 1786 | 3000 | 通过 |
+| memory blocks | 2（长正文被 400 字截断，单条已占 363 tok） | ≤6 | 通过 |
+| 因预算被裁的块 | 79 | — | 记录在 `context_used.dropped` |
+
+边界行为：把 `memory_budget` 压到 200 时，builder 保留 1 条截短记忆（196 tok），不会出现"预算调小 → 一条记忆都进不去"。
+
+### 6.2 真实 `/chat` 路径（temp 树 + mock 模型捕获）
+
+| 指标 | 实测 |
+|---|---|
+| `tokens.system`（静态 system 估算） | 5056 |
+| `tokens.total`（上下文块） | 622（memory 22 + schedule 400 + interest 200） |
+| `tokens.grand_total` | 5678 |
+| 捕获到的出站请求体含 `【本地长期记忆·按需检索】/【课表】/【兴趣档案】` | 是（各出现 1 次，无重复段） |
+| `/context/preview` 是否产生模型请求 | 否（mock 捕获 0 条） |
+| 远程模型时敏感记忆 | 未进入请求体，`blocked` 记 1 条 `remote_sensitive_memory` |
+
+## 7. 与 `/chat` 的接线（已实现）
 
 ```mermaid
 sequenceDiagram
@@ -91,10 +119,13 @@ sequenceDiagram
 
 接线后必须保证：
 
-1. proxy 里旧的 `payload["memories"]` 注入被**删除**（不是注释掉）；
-2. 旧的 schedule / interests 段落由 builder 输出，proxy 不再重复拼接（否则同一段出现两次）；
-3. `memory_used` 仍发（前端旧 chip 不炸），`context_used` 新增；
-4. 记忆检索失败时 builder 返回空块，不影响对话。
+1. proxy 里旧的 `payload["memories"]` 注入被**删除**（不是注释掉）；——已删除（A1）
+2. 旧的 schedule / interests 段落由 builder 输出，proxy 不再重复拼接（否则同一段出现两次）；——已删除，实测各出现 1 次
+3. `memory_used` 仍发（前端旧 chip 不炸），`context_used` 新增；——已实现
+4. 记忆检索失败时 builder 返回空块，不影响对话。——已实现（`_build_context` 全包 try，降级为空）
+
+调用链落点：`do_POST /chat` → `_build_context(payload, messages)` → `siu_context.build_context(..., privacy=_ContextPrivacy())`；
+`POST /context/preview` 复用同一 `_build_context`，保证"预览"和"真正发出去"用的是同一条路径（不会出现预览与实际不一致）。
 
 ## 8. 边界与未验证
 
