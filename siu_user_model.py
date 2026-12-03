@@ -305,6 +305,10 @@ class UserModelStore:
 
             if existing is not None:
                 old = self._row_to_entry(existing)
+                # 2.2：未经用户确认的推断不得覆盖已确认事实（换 key / 重建条目也不行）。
+                if old["confirmed"] and source != "user" and str(old["value"]) != value:
+                    conn.commit()
+                    return old
                 self._append_history(conn, old, "upsert")
                 # 已确认过的条目不被新推断自动降级为未确认
                 keep_confirmed = old["confirmed"] or confirmed

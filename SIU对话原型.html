@@ -1295,6 +1295,7 @@ h1, h2, h3, p, strong, small, li,
         <!-- ===== AI 眼中的我（SIU 2.0） ===== -->
         <section class="view" id="view-profile"><div class="page-scroll"><div class="page-inner">
           <div class="page-heading"><div class="eyebrow">HOW SIU SEES YOU</div><h1>AI 眼中的我</h1><p>按维度整理的推断与你确认过的信息。<strong>未确认的条目只是推断，不代表事实。</strong></p></div>
+          <div id="profileUnderstandingHost"></div>
           <div id="profileGapsHost"></div>
           <div id="profileTimelineHost"></div>
           <div id="profileSnapshotHost"></div>
@@ -1303,6 +1304,7 @@ h1, h2, h3, p, strong, small, li,
         <!-- ===== 主动提问中心（SIU 2.0） ===== -->
         <section class="view" id="view-proactive"><div class="page-scroll"><div class="page-inner">
           <div class="page-heading"><div class="eyebrow">QUESTIONS WORTH ASKING</div><h1>主动提问中心</h1><p>SIU 适时提出的问题；回答后会更新记忆与画像，也可以跳过或不再问。</p></div>
+          <div id="proactiveUnderstandingHost"></div>
           <div id="proactiveQueueHost"></div>
           <div id="proactiveSettingsHost"></div>
         </div></div></section>
@@ -9719,14 +9721,60 @@ h1, h2, h3, p, strong, small, li,
         _pApiGet('/profile/snapshot'),
         _pApiGet('/profile/gaps'),
         _pApiGet('/profile/timeline?days=30'),
-        _pApiGet('/profile/history').catch(function () { return { items: [] }; })
+        _pApiGet('/profile/history').catch(function () { return { items: [] }; }),
+        _pApiGet('/understanding/state').catch(function () { return {}; })
       ]).then(function (rs) {
         profileHistory = (rs[3] && rs[3].items) || [];
         const snap = rs[0] || {};
         _pRenderSnapshot(snap.dimensions || {}, snap.denied, snap.suppressed);
+        _pRenderUnderstanding(rs[4] || {});
         _pRenderGaps((rs[1] && rs[1].items) || []);
         _pRenderTimeline((rs[2] && rs[2].items) || []);
       }).catch(function (err) { _pRenderErr(snapHost, err.message || err, loadProfilePanel); });
+    }
+
+    // SIU 2.2：把主动理解的状态摊开给用户看——最近新增、变化、待确认、纠正和缺口。
+    function _pRenderUnderstanding(st) {
+      const host = document.getElementById('profileUnderstandingHost');
+      if (!host) return;
+      const u = st.understanding || {};
+      const recent = u.recent || [];
+      const uncertain = u.uncertain || [];
+      const corrections = u.corrections || [];
+      const gaps = st.gaps || [];
+      const card = function (title, items, render) {
+        if (!items || !items.length) return '';
+        return '<div class="siu-dim-group"><h4>' + _pEsc(title) + '（' + items.length + '）</h4>' +
+          '<div class="siu-card-list">' + items.map(render).join('') + '</div></div>';
+      };
+      let html = '<div class="siu-section"><h3>SIU 最近对你的理解</h3>' +
+        '<div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">这些是系统基于记录形成的假设；未确认的内容不会当成事实。</div>';
+      html += card('最近新增或更新', recent, function (e) {
+        return '<div class="siu-item-card"><div style="font-size:12.5px">' + _pEsc(e.value || '') + '</div>' +
+          '<div class="siu-item-meta"><span>' + _pEsc(PROFILE_DIM_LABELS[e.dimension] || e.dimension || '') + '</span>' +
+          '<span>' + (e.confirmed ? '已确认' : '未确认推断') + '</span><span>' + _pFmtTime(e.updated_at || e.at || '') + '</span></div></div>';
+      });
+      html += card('尚待确认', uncertain, function (e) {
+        return '<div class="siu-item-card"><div style="font-size:12.5px">' + _pEsc(e.value || '') + '</div>' +
+          '<div class="siu-item-meta"><span>置信度 ' + Math.round((e.confidence || 0) * 100) + '%</span><span>来自主动回答</span></div></div>';
+      });
+      html += card('你纠正过的', corrections, function (e) {
+        return '<div class="siu-item-card"><div style="font-size:12.5px">' + _pEsc(e.old_value || '') + ' → ' + _pEsc(e.new_value || '') + '</div>' +
+          '<div class="siu-item-meta"><span>' + _pEsc(PROFILE_DIM_LABELS[e.dimension] || e.dimension || '') + '</span><span>' + _pFmtTime(e.at || '') + '</span></div></div>';
+      });
+      if (gaps.length) {
+        html += '<div class="siu-dim-group"><h4>还需要了解（' + gaps.length + '）</h4><div class="siu-card-list">' +
+          gaps.slice(0, 8).map(function (g) {
+            const gtype = g.gap_type || '';
+            return '<div class="siu-item-card"><div style="font-size:12.5px">' + _pEsc(g.description || g.topic || '') + '</div>' +
+              '<div class="siu-item-meta"><span>' + _pEsc(gtype) + '</span><span>' + _pEsc(g.topic || '') + '</span>' +
+              '<span>证据 ' + (g.evidence_memory_ids || []).length + ' 条</span></div></div>';
+          }).join('') + '</div></div>';
+      }
+      if (!recent.length && !uncertain.length && !corrections.length && !gaps.length) {
+        html += '<div class="siu-empty">还没有形成需要确认的理解。多聊几轮，SIU 会从记录里找线索。</div>';
+      }
+      host.innerHTML = html + '</div>';
     }
 
     function _profileLedgerHit(entry) {
@@ -9972,13 +10020,22 @@ h1, h2, h3, p, strong, small, li,
       const host = document.getElementById('proactiveQueueHost');
       if (!host) return;
       host.innerHTML = '<div class="siu-empty">正在加载提问队列…</div>';
+      // 先取 queue：后端会在这里完成一轮主动分析；随后再读 understanding/state，
+      // 避免并发请求读到分析前的空状态（会让概览短暂显示 0 个缺口）。
       Promise.all([
         _pApiGet('/proactive/queue'),
         _pApiGet('/proactive/settings'),
         _pApiGet('/proactive/next').catch(function () { return {}; })
       ]).then(function (rs) {
         _pRenderQueue(rs[0] || {}, rs[2] || {});
-        _pRenderSettings((rs[1] && rs[1].settings) || {});
+        _pRenderSettings((rs[1] && rs[1].settings) || {}, {});
+        return Promise.all([
+          _pApiGet('/understanding/settings').catch(function () { return {}; }),
+          _pApiGet('/understanding/state').catch(function () { return {}; })
+        ]).then(function (us) {
+          _pRenderProactiveUnderstanding(us[1] || {});
+          _pRenderSettings((rs[1] && rs[1].settings) || {}, (us[0] && us[0].settings) || {});
+        });
       }).catch(function (err) { _pRenderErr(host, err.message || err, loadProactivePanel); });
     }
 
@@ -9997,6 +10054,37 @@ h1, h2, h3, p, strong, small, li,
       not_shown: '候选尚未到展示时机',
       ok: '可以提问'
     };
+
+    // SIU 2.2：让用户看到「为什么问 / 依据是什么 / 来自模型还是规则」。
+    function _pRenderProactiveUnderstanding(st) {
+      const host = document.getElementById('proactiveUnderstandingHost');
+      if (!host) return;
+      const gaps = st.gaps || [];
+      const budget = st.budget || {};
+      const fb = (st.feedback && st.feedback.stats) || {};
+      const topics = Object.keys(fb).filter(function (k) { return k && k !== 'general'; }).slice(0, 6);
+      let html = '<div class="siu-section"><h3>主动理解概览</h3>' +
+        '<div class="siu-item-meta" style="flex-wrap:wrap;gap:8px">' +
+        '<span>认知缺口 ' + gaps.length + '</span>' +
+        '<span>今日模型调用 ' + (budget.used || 0) + ' / ' + (budget.limit || 0) + '</span>' +
+        '<span>剩余 ' + (budget.remaining || 0) + '</span></div>';
+      if (gaps.length) {
+        html += '<div class="siu-card-list" style="margin-top:8px">' + gaps.slice(0, 6).map(function (g) {
+          return '<div class="siu-item-card"><div style="font-size:12.5px">' + _pEsc(g.description || '') + '</div>' +
+            '<div class="siu-item-meta"><span>' + _pEsc(g.gap_type || '') + '</span><span>' + _pEsc(g.topic || '') + '</span>' +
+            '<span>优先级 ' + _pEsc(String(g.priority || '')) + '</span></div></div>';
+        }).join('') + '</div>';
+      }
+      if (topics.length) {
+        html += '<div style="margin-top:8px;font-size:11.5px;color:var(--muted)">反馈学习：' + topics.map(function (t) {
+          const s2 = fb[t] || {};
+          return _pEsc(t) + '（有帮助 ' + (s2.helpful || 0) + ' / 跳过 ' + (s2.skipped || 0) + '）';
+        }).join('；') + '</div>';
+      }
+      html += '<div style="margin-top:8px"><button class="soft-button" data-pact="pu-analyze">让 SIU 现在更深入地理解我</button>' +
+        '<span style="font-size:11px;color:var(--muted);margin-left:8px">会消耗一次模型预算；失败时自动降级为规则候选。</span></div></div>';
+      host.innerHTML = html;
+    }
 
     function _pRenderQueue(q, nextInfo) {
       const host = document.getElementById('proactiveQueueHost');
@@ -10048,10 +10136,27 @@ h1, h2, h3, p, strong, small, li,
       const updKeys = Object.keys(upd).filter(function (k) { return upd[k]; });
       const updHtml = updKeys.length ? '<div class="siu-proc-upd">回答后会更新：' + updKeys.map(function (k) { return _pEsc(k) + '（' + _pEsc(String(upd[k])) + '）'; }).join('、') + '</div>' : '';
       const qid = c.qid || c.id;
+      const ev = c.evidence_ids || [];
+      const gen = c.generated_by || (c.type === 'gap' ? 'rules' : c.type || 'rules');
+      const genLabel = gen === 'llm' ? '模型生成' : (gen === 'follow_up' ? '追问' : '规则生成');
+      const badges = '<div class="siu-item-meta" style="flex-wrap:wrap;gap:6px;margin:6px 0">' +
+        '<span class="siu-badge ' + (gen === 'llm' ? 'prio-m' : 'conf') + '">' + genLabel + '</span>' +
+        (c.gap_type ? '<span class="siu-badge">' + _pEsc(c.gap_type) + '</span>' : '') +
+        (c.parent_qid ? '<span class="siu-badge prio-m">基于上一回答</span>' : '') +
+        '<span class="siu-badge">证据 ' + ev.length + ' 条</span></div>';
+      const evHtml = ev.length ? '<details class="siu-score-parts"><summary>查看提问依据</summary><ul>' +
+        ev.map(function (id) { return '<li>记忆 ' + _pEsc(String(id).slice(0, 18)) + '…</li>'; }).join('') +
+        '</ul><div style="font-size:11px;color:var(--muted)">只展示来源标识；正文仍受记忆权限控制，已禁用或删除的来源不会进入模型。</div></details>' : '';
+      const fbHtml = '<div class="siu-item-actions" style="flex-wrap:wrap;gap:4px;margin-top:6px">' +
+        ['helpful', 'unnecessary', 'too_frequent', 'already_answered', 'wrong', 'mute_topic'].map(function (v) {
+          const label = { helpful: '有帮助', unnecessary: '没必要', too_frequent: '太频繁',
+            already_answered: '已回答过', wrong: '理解有误', mute_topic: '不再问该主题' }[v];
+          return '<button class="soft-button" data-pact="pa-feedback" data-id="' + qid + '" data-verdict="' + v + '">' + label + '</button>';
+        }).join('') + '</div>';
       return '<article class="siu-proc-card" data-qid="' + qid + '">' +
         '<div style="font-size:13.5px;font-weight:500">' + _pEsc(c.question || '') + '</div>' +
         (c.why ? '<div class="siu-proc-why">为什么问：' + _pEsc(c.why) + '</div>' : '') +
-        updHtml + partsHtml +
+        badges + updHtml + evHtml + partsHtml + fbHtml +
         '<div class="siu-proc-answer"><textarea data-proc-answer-area placeholder="写下你的回答…"></textarea>' +
           '<div style="display:flex;flex-direction:column;gap:6px;justify-content:center">' +
           '<button class="soft-button primary" data-pact="pa-answer" data-id="' + qid + '">提交回答</button>' +
@@ -10093,6 +10198,22 @@ h1, h2, h3, p, strong, small, li,
         loadProactivePanel();
       }).catch(function (err) { _pToastFail(err, '提交失败'); });
     }
+    function _paFeedback(qid, verdict) {
+      _pApiPost('/proactive/feedback', { qid: qid, verdict: verdict }).then(function (j) {
+        toast(verdict === 'mute_topic' ? '已不再询问该主题' : '反馈已记录，会影响后续提问优先级');
+        loadProactivePanel();
+      }).catch(function (err) { _pToastFail(err, '反馈失败'); });
+    }
+    function _puAnalyze(btn) {
+      if (btn) { btn.disabled = true; btn.textContent = '正在分析…'; }
+      _pApiPost('/understanding/analyze', { force: true, trigger: 'manual' }).then(function (j) {
+        toast('分析完成：识别 ' + (j.gaps || 0) + ' 个缺口，生成 ' + (j.persisted || 0) + ' 个问题');
+        loadProactivePanel();
+      }).catch(function (err) {
+        if (btn) { btn.disabled = false; btn.textContent = '让 SIU 现在更深入地理解我'; }
+        _pToastFail(err, '分析失败');
+      });
+    }
     function _paSkip(qid) {
       _pApiPost('/proactive/skip', { qid: qid }).then(function () { toast('已跳过'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '跳过失败'); });
     }
@@ -10129,9 +10250,19 @@ h1, h2, h3, p, strong, small, li,
       }).catch(function (err) { _pToastFail(err, '解除静音失败'); });
     }
 
-    function _pRenderSettings(s) {
+    function _pRenderSettings(s, u) {
+      u = u || {};
       const host = document.getElementById('proactiveSettingsHost');
       if (!host) return;
+      const sel = function (id, val, opts) {
+        return '<select class="siu-inp" id="' + id + '">' + opts.map(function (o) {
+          return '<option value="' + o[0] + '"' + (String(val) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+        }).join('') + '</select>';
+      };
+      const chk = function (id, val, label, desc) {
+        return '<div class="siu-settings-row"><div class="sr-main"><strong>' + label + '</strong><small>' + desc + '</small></div>' +
+          '<button class="siu-switch ' + (val ? 'on' : '') + '" data-pact="ps-toggle" data-key="' + id + '"><i></i></button></div>';
+      };
       host.innerHTML = '<div class="siu-section"><h3>提问设置</h3>' +
         '<div class="siu-settings-row"><div class="sr-main"><strong>启用主动提问</strong><small>关闭后 SIU 不会主动找你确认信息</small></div>' +
           '<button class="siu-switch ' + (s.enabled ? 'on' : '') + '" data-pact="ps-switch" data-key="enabled"><i></i></button></div>' +
@@ -10145,23 +10276,51 @@ h1, h2, h3, p, strong, small, li,
           '<input class="siu-inp" id="psAllow" style="width:200px" value="' + _pEsc((s.allow_topics || []).join(', ')) + '"></div>' +
         '<div class="siu-settings-row"><div class="sr-main"><strong>禁止主题（逗号分隔）</strong><small>命中即不再主动问</small></div>' +
           '<input class="siu-inp" id="psBlock" style="width:200px" value="' + _pEsc((s.block_topics || []).join(', ')) + '"></div>' +
+        '<h3 style="margin-top:14px">主动理解</h3>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>问题生成模式</strong><small>规则最省；混合模式在模型失败时自动降级</small></div>' +
+          sel('usMode', u.mode || 'hybrid', [['hybrid', '混合（推荐）'], ['llm', '智能模型'], ['rules', '仅规则']]) + '</div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>每日模型调用上限</strong><small>0 表示不使用模型，完全走规则</small></div>' +
+          '<input class="siu-inp" type="number" min="0" max="200" id="usDailyCalls" value="' + (u.daily_llm_calls == null ? 20 : u.daily_llm_calls) + '"></div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>每次生成上限</strong><small>一轮最多候选问题数</small></div>' +
+          '<input class="siu-inp" type="number" min="1" max="5" id="usMaxRun" value="' + (u.max_questions_per_run || 2) + '"></div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>生成冷却（分钟）</strong><small>同一上下文版本不重复调用模型</small></div>' +
+          '<input class="siu-inp" type="number" min="0" max="1440" id="usCooldown" value="' + (u.cooldown_minutes == null ? 60 : u.cooldown_minutes) + '"></div>' +
+        chk('usFollow', u.allow_followup, '允许追问', '每次最多追加一个追问，仍计入配额') +
+        chk('usExtract', u.auto_extract, '自动提取回答', '关闭后只保存回答历史，不写记忆/画像') +
+        chk('usAutoSave', u.auto_save, '自动保存明确事实', '关闭后所有回答都不落库') +
+        chk('usConfirm', u.require_confirm, '保存前需确认', '先生成候选，由你逐条确认') +
+        chk('usLearn', u.feedback_learning, '反馈学习', '根据有帮助/跳过调整主题优先级') +
         '<div style="margin-top:10px"><button class="soft-button primary" data-pact="ps-save">保存设置</button></div>' +
       '</div>';
     }
     function _psSave() {
       const split = function (v) { return String(v || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
-      const enabledBtn = document.querySelector('[data-key="enabled"]');
-      const pausedBtn = document.querySelector('[data-key="paused"]');
+      const on = function (key, dflt) {
+        const b = document.querySelector('[data-key="' + key + '"]');
+        return b ? b.classList.contains('on') : dflt;
+      };
       const body = {
-        enabled: enabledBtn ? enabledBtn.classList.contains('on') : true,
-        paused: pausedBtn ? pausedBtn.classList.contains('on') : false,
+        enabled: on('enabled', true), paused: on('paused', false),
         max_per_day: Math.max(0, parseInt(document.getElementById('psMaxPerDay').value, 10) || 0),
         quiet_start: document.getElementById('psQuietStart').value,
         quiet_end: document.getElementById('psQuietEnd').value,
         allow_topics: split(document.getElementById('psAllow').value),
         block_topics: split(document.getElementById('psBlock').value)
       };
-      _pApiPost('/proactive/settings', body).then(function () { toast('设置已保存'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '保存失败'); });
+      const ub = {
+        mode: document.getElementById('usMode').value,
+        daily_llm_calls: Math.max(0, parseInt(document.getElementById('usDailyCalls').value, 10) || 0),
+        max_questions_per_run: Math.max(1, parseInt(document.getElementById('usMaxRun').value, 10) || 2),
+        cooldown_minutes: Math.max(0, parseInt(document.getElementById('usCooldown').value, 10) || 0),
+        allow_followup: on('usFollow', true), auto_extract: on('usExtract', true),
+        auto_save: on('usAutoSave', true), require_confirm: on('usConfirm', false),
+        feedback_learning: on('usLearn', true)
+      };
+      Promise.all([
+        _pApiPost('/proactive/settings', body),
+        _pApiPost('/understanding/settings', ub)
+      ]).then(function () { toast('设置已保存'); loadProactivePanel(); })
+        .catch(function (err) { _pToastFail(err, '保存失败'); });
     }
 
     /* ---------- 记忆参考 chip（SSE memory_used）：定义已上移到顶层作用域 ---------- */
@@ -10196,6 +10355,9 @@ h1, h2, h3, p, strong, small, li,
         case 'pf-toggle-suppress': _pfBlockDim(btn.dataset.dim || ''); break;
         case 'pa-unmute': _paUnmute(btn); break;
         case 'pa-answer': _paAnswer(id); break;
+        case 'pa-feedback': _paFeedback(id, btn.dataset.verdict || ''); break;
+        case 'pu-analyze': _puAnalyze(btn); break;
+        case 'ps-toggle': btn.classList.toggle('on'); break;
         case 'pa-skip': _paSkip(id); break;
         case 'pa-mute': _paMute(btn); break;
         case 'ps-switch': btn.classList.toggle('on'); break;

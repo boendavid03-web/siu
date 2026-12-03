@@ -25,7 +25,11 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 BACKEND = Path(os.environ.get("SIU_BACKEND_ROOT", REPO))
 FRONT = Path(os.environ.get("SIU_FRONT_ROOT", REPO))
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+CHROME = os.environ.get("SIU_CHROME") or (
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    if os.name == "nt" else
+    (shutil.which("chromium") or shutil.which("chromium-browser")
+     or shutil.which("google-chrome") or "chromium"))
 
 
 def free_port() -> int:
@@ -52,7 +56,7 @@ def prepare_appdir() -> Path:
         src = BACKEND / name
         if src.exists():
             shutil.copy2(src, d / name)
-    for pkg in ("siu_memory", "siu_context", "icons"):
+    for pkg in ("siu_memory", "siu_context", "siu_understanding", "icons"):
         src = BACKEND / pkg
         if src.exists():
             shutil.copytree(src, d / pkg, ignore=shutil.ignore_patterns("__pycache__"))

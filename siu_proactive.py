@@ -111,6 +111,16 @@ def _parse_hhmm(s):
         return None
 
 
+def _json_list(raw):
+    if isinstance(raw, list):
+        return raw
+    try:
+        v = json.loads(raw or "[]")
+        return v if isinstance(v, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
 def _parse_dt(s):
     if not s:
         return None
@@ -124,7 +134,8 @@ def _parse_dt(s):
 class ProactiveEngine:
     """主动提问引擎；按 ``user_id`` 强制隔离。"""
 
-    def __init__(self, db_path, user_id, user_model, memory_store, *, llm_hook=None):
+    def __init__(self, db_path, user_id, user_model, memory_store, *, llm_hook=None,
+                 validator=None, feedback=None):
         if not user_id or not str(user_id).strip():
             raise ValueError("user_id 必填，不能为空")
         self.db_path = str(db_path)
@@ -132,6 +143,10 @@ class ProactiveEngine:
         self.user_model = user_model
         self.memory_store = memory_store
         self.llm_hook = llm_hook  # 预留；默认不调用
+        # 投递前复核：来源被禁用/删除/敏感策略变化时，已生成问题也必须阻断。
+        self.validator = validator
+        # 反馈提供方（siu_understanding.feedback.FeedbackStore），可选。
+        self.feedback = feedback
         self._lock = threading.RLock()
         self._conn = None
         self._ensure_dir()
@@ -205,6 +220,21 @@ class ProactiveEngine:
                     ON proactive_mutes(user_id, topic);
                 """
             )
+            # 2.2：认知缺口、生成来源、追问与确认流程需要的列；就地补齐，不重建表。
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(proactive_questions)")}
+            for name, ddl in (
+                ("gap_id", "TEXT"),
+                ("parent_qid", "TEXT"),
+                ("generated_by", "TEXT"),
+                ("expires_at", "TEXT"),
+                ("extraction", "TEXT"),
+                ("feedback", "TEXT"),
+                ("delivered_at", "TEXT"),
+                ("evidence_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if name not in cols:
+                    conn.execute("ALTER TABLE proactive_questions ADD COLUMN %s %s"
+                                 % (name, ddl))
             conn.commit()
 
     # ------------------------------------------------------------------
@@ -352,6 +382,15 @@ class ProactiveEngine:
         parts = dict(parts)
         parts["answered"] = 1.0 if self._already_asked(topic) else 0.0
         score = self._score(parts)
+        # 2.2：用户反馈只做小幅、可解释的修正，不改变规则权重本身。
+        bias = 0.0
+        if self.feedback is not None:
+            try:
+                bias = float(self.feedback.bias(topic, learning=self._learning_on()) or 0.0)
+            except Exception:  # noqa: BLE001
+                bias = 0.0
+        if bias:
+            score = round(max(0.0, min(1.0, score + bias)), 4)
         return {
             "id": _uid("q"),
             "question": question,
@@ -362,7 +401,14 @@ class ProactiveEngine:
             "score_parts": parts,
             "type": ctype,
             "_created_at": _now_iso(now),
+            "_feedback_bias": bias,
         }
+
+    def _learning_on(self):
+        try:
+            return bool(getattr(self.feedback, "learning_enabled", True))
+        except Exception:  # noqa: BLE001
+            return True
 
     def _candidates_from_gaps(self, now):
         gaps = self._call_model("gaps") or []
@@ -497,6 +543,100 @@ class ProactiveEngine:
         persisted.sort(key=lambda r: r["score"], reverse=True)
         return [self._row_to_candidate(r) for r in persisted]
 
+    def add_candidates(self, candidates):
+        """接入外部（LLM/缺口）候选；仍走同一套指纹与落库逻辑。"""
+        norm = []
+        for c in candidates or []:
+            if not isinstance(c, dict) or not c.get("question") or not c.get("topic"):
+                continue
+            parts = dict(c.get("score_parts") or _SOURCE_PARTS["gap"])
+            parts.setdefault("answered", 1.0 if self._already_asked(c["topic"]) else 0.0)
+            norm.append({
+                "id": c.get("id") or _uid("q"),
+                "question": str(c["question"])[:200],
+                "why": str(c.get("why") or "")[:400],
+                "topic": str(c["topic"])[:60],
+                "expected_update": c.get("expected_update") or {},
+                "score": float(c.get("score") if c.get("score") is not None
+                               else self._score(parts)),
+                "score_parts": parts,
+                "type": c.get("type") or "understanding",
+                "gap_id": c.get("gap_id"),
+                "parent_qid": c.get("parent_qid"),
+                "generated_by": c.get("generated_by") or "rules",
+                "expires_at": c.get("expires_at"),
+                "evidence_ids": [str(x) for x in (c.get("evidence_ids") or [])],
+                "_created_at": c.get("created_at") or _now_iso(),
+            })
+        return [self._row_to_candidate(r) for r in self._persist_pending(norm)]
+
+    def get_question(self, qid):
+        return self._load_question(str(qid or ""))
+
+    def recent_questions(self, days=30, limit=200):
+        since = (datetime.now() - timedelta(days=days)).replace(microsecond=0).isoformat()
+        with self._lock:
+            rows = self._connect().execute(
+                "SELECT * FROM proactive_questions WHERE user_id = ? AND created_at >= ?"
+                " ORDER BY created_at DESC LIMIT ?",
+                (self.user_id, since, int(limit))).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def claim_answer(self, qid):
+        """并发回答的抢占：pending -> answering，只有抢到的请求能继续写库。"""
+        with self._lock:
+            conn = self._connect()
+            cur = conn.execute(
+                "UPDATE proactive_questions SET status = 'answering'"
+                " WHERE qid = ? AND user_id = ? AND status = 'pending'",
+                (qid, self.user_id))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def release_answer(self, qid, *, status="pending"):
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                "UPDATE proactive_questions SET status = ?"
+                " WHERE qid = ? AND user_id = ? AND status = 'answering'",
+                (status, qid, self.user_id))
+            conn.commit()
+
+    def set_extraction(self, qid, extraction, *, status="pending_confirm"):
+        with self._lock:
+            conn = self._connect()
+            cur = conn.execute(
+                "UPDATE proactive_questions SET extraction = ?, status = ?, answered_at = ?"
+                " WHERE qid = ? AND user_id = ? AND status IN ('pending', 'pending_confirm', 'answering')",
+                (json.dumps(extraction or {}, ensure_ascii=False), status,
+                 _now_iso(), qid, self.user_id))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def mark_answered(self, qid, answer, *, extraction=None, status="answered"):
+        """把问题收尾；幂等：只有 pending/pending_confirm 才会改变状态。"""
+        with self._lock:
+            conn = self._connect()
+            cur = conn.execute(
+                "UPDATE proactive_questions SET status = ?, answer = ?, answered_at = ?,"
+                " extraction = COALESCE(?, extraction)"
+                " WHERE qid = ? AND user_id = ? AND status IN ('pending', 'pending_confirm', 'answering')",
+                (status, "" if answer is None else str(answer)[:8000], _now_iso(),
+                 json.dumps(extraction, ensure_ascii=False) if extraction is not None else None,
+                 qid, self.user_id))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def reopen_for_retry(self, qid):
+        """保存失败时把 pending_confirm 退回 pending，允许安全重试。"""
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                "UPDATE proactive_questions SET status = 'pending'"
+                " WHERE qid = ? AND user_id = ? AND status = 'pending_confirm'",
+                (qid, self.user_id))
+            conn.commit()
+
     # ------------------------------------------------------------------
     # 过滤规则
     # ------------------------------------------------------------------
@@ -526,6 +666,14 @@ class ProactiveEngine:
             return False, "not_in_allowlist"
         if topic in self._muted_topics(now or datetime.now()):
             return False, "muted_topic"
+        if self.feedback is not None:
+            try:
+                cooling, until = self.feedback.cooling(
+                    topic, now=now or datetime.now(), learning=self._learning_on())
+            except Exception:  # noqa: BLE001
+                cooling, until = False, None
+            if cooling:
+                return False, "feedback_cooldown"
         return True, "ok"
 
     def _in_quiet_hours(self, now, settings):
@@ -545,7 +693,7 @@ class ProactiveEngine:
             conn = self._connect()
             row = conn.execute(
                 """
-                SELECT COUNT(*) AS n FROM proactive_questions
+                SELECT COUNT(DISTINCT qid) AS n FROM proactive_questions
                 WHERE user_id = ? AND asked_on = ?
                 """,
                 (self.user_id, today),
@@ -583,7 +731,11 @@ class ProactiveEngine:
                         """
                         UPDATE proactive_questions
                            SET why = ?, expected_update = ?, type = ?,
-                               score = ?, score_parts = ?
+                               score = ?, score_parts = ?, gap_id = COALESCE(?, gap_id),
+                               generated_by = COALESCE(?, generated_by),
+                               expires_at = COALESCE(?, expires_at),
+                               parent_qid = COALESCE(?, parent_qid),
+                               evidence_ids = ?
                          WHERE qid = ? AND user_id = ?
                         """,
                         (
@@ -591,6 +743,9 @@ class ProactiveEngine:
                             json.dumps(c["expected_update"], ensure_ascii=False),
                             c["type"], c["score"],
                             json.dumps(c["score_parts"], ensure_ascii=False),
+                            c.get("gap_id"), c.get("generated_by"),
+                            c.get("expires_at"), c.get("parent_qid"),
+                            json.dumps(c.get("evidence_ids") or [], ensure_ascii=False),
                             row["qid"], self.user_id,
                         ),
                     )
@@ -605,15 +760,18 @@ class ProactiveEngine:
                     """
                     INSERT INTO proactive_questions
                         (qid, user_id, question, why, topic, expected_update, type,
-                         score, score_parts, status, created_at, ask_count)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0)
+                         score, score_parts, status, created_at, ask_count,
+                         gap_id, parent_qid, generated_by, expires_at, evidence_ids)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?, ?)
                     """,
                     (
                         c["id"], self.user_id, c["question"], c["why"], c["topic"],
                         json.dumps(c["expected_update"], ensure_ascii=False),
                         c["type"], c["score"],
                         json.dumps(c["score_parts"], ensure_ascii=False),
-                        c["_created_at"],
+                        c["_created_at"], c.get("gap_id"), c.get("parent_qid"),
+                        c.get("generated_by"), c.get("expires_at"),
+                        json.dumps(c.get("evidence_ids") or [], ensure_ascii=False),
                     ),
                 )
                 fresh = conn.execute(
@@ -652,6 +810,12 @@ class ProactiveEngine:
             "score_parts": row.get("score_parts") or {},
             "type": row["type"],
             "created_at": row["created_at"],
+            "gap_id": row.get("gap_id"),
+            "parent_qid": row.get("parent_qid"),
+            "generated_by": row.get("generated_by"),
+            "expires_at": row.get("expires_at"),
+            "status": row.get("status"),
+            "evidence_ids": _json_list(row.get("evidence_ids")),
         }
 
     @staticmethod
@@ -693,6 +857,26 @@ class ProactiveEngine:
             return {"status": "daily_quota_exhausted", "reason": "daily_quota_exhausted"}
         return {"status": "enabled", "reason": "ok"}
 
+    def _candidate_ok(self, cand, now):
+        """投递前的统一复核：过期、来源权限、主题与反馈冷却。"""
+        exp = _parse_dt(cand.get("expires_at"))
+        if exp is not None and exp < now:
+            return False, "expired"
+        created = _parse_dt(cand.get("created_at"))
+        if created is not None and (now - created).days > 14:
+            return False, "expired"
+        if self.validator is not None:
+            try:
+                ok, reason = self.validator(cand)
+            except Exception:  # noqa: BLE001 权限复核失败 → fail-closed
+                return False, "provenance_unavailable"
+            if not ok:
+                return False, reason or "provenance_blocked"
+        allowed, reason = self._topic_allowed(cand.get("topic"), self.settings(), now)
+        if not allowed:
+            return False, reason
+        return True, "ok"
+
     def select_next(self, now=None):
         now = now or datetime.now()
         if now.tzinfo is not None:
@@ -704,34 +888,40 @@ class ProactiveEngine:
             return {"candidate": None, "reason": policy["reason"]}
 
         candidates = self.generate_candidates(now)
-
-        chosen = None
+        chosen, blocks = None, []
         for c in candidates:
-            allowed, _reason = self._topic_allowed(c["topic"], settings, now)
-            if allowed:
+            ok, reason = self._candidate_ok(c, now)
+            if ok:
                 chosen = c
                 break
-
+            blocks.append({"id": c.get("id"), "reason": reason})
         if chosen is None:
-            return {"candidate": None, "reason": "no_eligible_candidate"}
+            return {"candidate": None, "reason": "no_eligible_candidate",
+                    "blocked": blocks[:10]}
 
-        # 复核选中项仍是队列里的真实记录
         row = self._load_question(chosen["id"])
         if row is None:
             return {"candidate": None, "reason": "no_eligible_candidate"}
 
+        # 展示计数：同一问题一天内重复展示不重复占配额。
+        already_today = row.get("asked_on") == _today(now)
         with self._lock:
             conn = self._connect()
             conn.execute(
                 """
                 UPDATE proactive_questions
-                   SET asked_on = ?, ask_count = ask_count + 1
+                   SET asked_on = ?, delivered_at = ?,
+                       ask_count = ask_count + ?
                  WHERE user_id = ? AND qid = ?
                 """,
-                (_today(now), self.user_id, row["qid"]),
+                (_today(now), _now_iso(now), 0 if already_today else 1,
+                 self.user_id, row["qid"]),
             )
             conn.commit()
-        return {"candidate": self._row_to_candidate(row), "reason": "ok"}
+        fresh = self._load_question(row["qid"])
+        cand = self._row_to_candidate(fresh)
+        cand["already_delivered_today"] = already_today
+        return {"candidate": cand, "reason": "ok"}
 
     # ------------------------------------------------------------------
     # 对外：回答 / 跳过 / 静音 / 队列
@@ -785,7 +975,7 @@ class ProactiveEngine:
 
         # 2) 同步用户模型（新增 / 更新维度条目）
         profile_updates = []
-        if dim and key and answer_text.strip():
+        if do_auto_save and dim and key and answer_text.strip():
             confirmed = not settings["require_confirm"]
             entry = self._call_model(
                 "upsert", dim, key, answer_text,
@@ -997,14 +1187,9 @@ class ProactiveEngine:
             if not visible_policy:
                 blocked.append({**item, "block_reason": policy["reason"]})
                 continue
-            allowed, reason = self._topic_allowed(item.get("topic"), settings, now)
-            if not allowed:
+            ok, reason = self._candidate_ok(item, now)
+            if not ok:
                 blocked.append({**item, "block_reason": reason})
-                continue
-            created = _parse_dt(item.get("created_at"))
-            if created is not None and (now - created).days > 14:
-                # 超过 14 天的候选视为过期，不再打扰用户；历史仍可查。
-                blocked.append({**item, "block_reason": "expired"})
                 continue
             eligible.append(item)
 
