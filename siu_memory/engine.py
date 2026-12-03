@@ -127,7 +127,11 @@ CREATE TABLE IF NOT EXISTS memories (
     related_entities   TEXT NOT NULL DEFAULT '[]',
     supersedes          TEXT,
     embedding_version  TEXT NOT NULL DEFAULT '',
-    access_count       INTEGER NOT NULL DEFAULT 0
+    access_count       INTEGER NOT NULL DEFAULT 0,
+    -- 2.1：模型使用权限，与生命周期 status 完全独立。
+    -- status=deleted 表示用户删除；usage_enabled=0 表示"仍然存在，但不许进模型上下文"。
+    usage_enabled      INTEGER NOT NULL DEFAULT 1,
+    usage_updated_at   TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_mem_user_status_type
@@ -201,7 +205,18 @@ class MemoryStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """就地补列：2.0 的库没有 usage_enabled，补 1（默认允许）并保留原数据。"""
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(memories)")}
+        if "usage_enabled" not in cols:
+            self._conn.execute(
+                "ALTER TABLE memories ADD COLUMN usage_enabled INTEGER NOT NULL DEFAULT 1"
+            )
+        if "usage_updated_at" not in cols:
+            self._conn.execute("ALTER TABLE memories ADD COLUMN usage_updated_at TEXT")
 
     # ------------------------- 内部工具 ------------------------- #
 
@@ -245,6 +260,9 @@ class MemoryStore:
         except (ValueError, TypeError):
             d["related_entities"] = []
         d["tokens_estimate"] = estimate_tokens(d.get("content", ""))
+        d["usage_enabled"] = bool(d.get("usage_enabled", 1))
+        # 是否真正会进入模型上下文：既没被删除，也没被用户禁止参与。
+        d["participates"] = bool(d.get("status") == "active" and d["usage_enabled"])
         return d
 
     def _fetch(self, memory_id: str) -> Optional[sqlite3.Row]:
@@ -315,6 +333,7 @@ class MemoryStore:
         entities: Optional[List[str]] = None,
         supersedes: Optional[str] = None,
         dedupe: bool = True,
+        usage_enabled: bool = True,
     ) -> Dict[str, Any]:
         self._validate_type(memory_type)
         content = self._validate_content(content)
@@ -339,15 +358,16 @@ class MemoryStore:
                     memory_id, user_id, memory_type, content, content_ngram,
                     structured_data, source, external_id, created_at, updated_at,
                     last_accessed_at, importance, confidence, sensitivity, status,
-                    related_entities, supersedes, embedding_version, access_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    related_entities, supersedes, embedding_version, access_count,
+                    usage_enabled, usage_updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     memory_id, self.user_id, memory_type, content, ngram_expand(content),
                     json.dumps(structured, ensure_ascii=False), source,
                     (str(external_id) if external_id is not None else None),
                     now, now, now, float(importance), float(confidence), sensitivity,
                     "active", json.dumps(entities, ensure_ascii=False),
-                    supersedes, "", 0,
+                    supersedes, "", 0, 1 if usage_enabled else 0, now,
                 ),
             )
             if not self._in_txn:
@@ -372,10 +392,12 @@ class MemoryStore:
                 break
         return self._row_to_dict(best) if best is not None else None
 
-    def get(self, memory_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, memory_id: str, *, include_deleted: bool = False) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self._fetch(memory_id)
-            if row is None or row["status"] == "deleted":
+            if row is None:
+                return None
+            if row["status"] == "deleted" and not include_deleted:
                 return None
             return self._row_to_dict(row)
 
@@ -389,6 +411,7 @@ class MemoryStore:
         sensitivity: Optional[str] = None,
         status: Optional[str] = None,
         structured: Optional[Dict[str, Any]] = None,
+        usage_enabled: Optional[bool] = None,
     ) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self._fetch(memory_id)
@@ -421,6 +444,9 @@ class MemoryStore:
             if structured is not None:
                 fields.append("structured_data = ?")
                 values.append(json.dumps(dict(structured), ensure_ascii=False))
+            if usage_enabled is not None:
+                fields += ["usage_enabled = ?", "usage_updated_at = ?"]
+                values += [1 if usage_enabled else 0, _now_iso()]
 
             fields.append("updated_at = ?")
             values.append(_now_iso())
@@ -433,6 +459,28 @@ class MemoryStore:
             if not self._in_txn:
                 self._commit()
             return self.get(memory_id)
+
+    def set_usage(self, memory_id: str, enabled: bool) -> Optional[Dict[str, Any]]:
+        """设置"是否允许用于模型上下文"。
+
+        与 ``status`` 完全独立：不改变 active/deleted/superseded，不改变 memory_id、
+        创建时间；删除态记忆也可以设置该位，但只有 ``status='active'`` 时才会
+        真正参与检索（``participates``）。
+        """
+        with self._lock:
+            row = self._fetch(memory_id)
+            if row is None:
+                return None
+            self._snapshot(row, "usage_enable" if enabled else "usage_disable")
+            now = _now_iso()
+            self._conn.execute(
+                "UPDATE memories SET usage_enabled = ?, usage_updated_at = ?, updated_at = ?"
+                " WHERE memory_id = ? AND user_id = ?",
+                (1 if enabled else 0, now, now, memory_id, self.user_id),
+            )
+            if not self._in_txn:
+                self._commit()
+            return self._row_to_dict(self._fetch(memory_id))
 
     def delete(self, memory_id: str, hard: bool = False) -> bool:
         with self._lock:
@@ -457,9 +505,18 @@ class MemoryStore:
             return True
 
     def restore(self, memory_id: str) -> bool:
+        """恢复生命周期（仅 deleted → active）。
+
+        不触碰 ``usage_enabled``：被用户"禁止参与"过的记忆即使恢复删除，
+        也不会自动重新进入模型上下文。
+        """
         with self._lock:
             row = self._fetch(memory_id)
             if row is None:
+                return False
+            if row["status"] == "active":
+                return True
+            if row["status"] != "deleted":
                 return False
             self._snapshot(row, "restore")
             self._conn.execute(
@@ -481,11 +538,16 @@ class MemoryStore:
         limit: int = 20,
         token_budget: int = 1200,
         include_superseded: bool = False,
+        include_disabled: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             statuses = ["active"] if not include_superseded else ["active", "superseded"]
             where = ["user_id = ?", "status IN (%s)" % ",".join("?" for _ in statuses)]
             args: List[Any] = [self.user_id] + statuses
+            if not include_disabled:
+                # 2.1：被用户"禁止参与"的记忆一律不进入自动检索，
+                # 但 list() / get() 仍然可读，用户可主动管理。
+                where.append("usage_enabled = 1")
 
             if types:
                 where.append("memory_type IN (%s)" % ",".join("?" for _ in types))
@@ -673,8 +735,13 @@ class MemoryStore:
                     db_bytes = os.path.getsize(self.db_path)
                 except OSError:
                     db_bytes = 0
+            disabled = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM memories"
+                " WHERE user_id = ? AND status = 'active' AND usage_enabled = 0",
+                (self.user_id,),
+            ).fetchone()["c"]
             return {"total": total, "by_type": by_type, "by_status": by_status,
-                    "db_bytes": db_bytes}
+                    "db_bytes": db_bytes, "usage_disabled": int(disabled)}
 
     def export_all(self) -> Dict[str, Any]:
         """导出本用户全部记忆（含 deleted）。除 user_id 条件外不做状态过滤。"""
@@ -713,7 +780,8 @@ class MemoryStore:
                                 self._conn.execute(
                                     "UPDATE memories SET content = ?, importance = ?,"
                                     " confidence = ?, sensitivity = ?, structured_data = ?,"
-                                    " updated_at = ? WHERE memory_id = ? AND user_id = ?",
+                                    " status = ?, usage_enabled = ?, updated_at = ?"
+                                    " WHERE memory_id = ? AND user_id = ?",
                                     (
                                         r.get("content", existing["content"]),
                                         r.get("importance", existing["importance"]),
@@ -721,6 +789,8 @@ class MemoryStore:
                                         r.get("sensitivity", existing["sensitivity"]),
                                         json.dumps(r.get("structured_data") or {},
                                                    ensure_ascii=False),
+                                        r.get("status", existing["status"]),
+                                        (1 if r.get("usage_enabled", True) else 0),
                                         _now_iso(), mid, self.user_id,
                                     ),
                                 )
@@ -738,8 +808,9 @@ class MemoryStore:
                             memory_id, user_id, memory_type, content, content_ngram,
                             structured_data, source, external_id, created_at, updated_at,
                             last_accessed_at, importance, confidence, sensitivity, status,
-                            related_entities, supersedes, embedding_version, access_count
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            related_entities, supersedes, embedding_version, access_count,
+                            usage_enabled, usage_updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
                             mid or ("m_" + uuid.uuid4().hex),
                             self.user_id,
@@ -754,6 +825,7 @@ class MemoryStore:
                             r.get("status", "active"),
                             json.dumps(r.get("related_entities") or [], ensure_ascii=False),
                             r.get("supersedes"), "", int(r.get("access_count", 0)),
+                            1 if r.get("usage_enabled", True) else 0, now,
                         ),
                     )
                     added += 1
@@ -839,14 +911,15 @@ class MemoryStore:
                 memory_id, user_id, memory_type, content, content_ngram,
                 structured_data, source, external_id, created_at, updated_at,
                 last_accessed_at, importance, confidence, sensitivity, status,
-                related_entities, supersedes, embedding_version, access_count
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                related_entities, supersedes, embedding_version, access_count,
+                usage_enabled, usage_updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 memory_id, self.user_id, memory_type, content, ngram_expand(content),
                 json.dumps(structured or {}, ensure_ascii=False), source, str(external_id),
                 created_at or now, now, now, float(importance), float(confidence),
                 sensitivity, "active", json.dumps(entities, ensure_ascii=False),
-                None, "", 0,
+                None, "", 0, 1, now,
             ),
         )
         row = self.get(memory_id)

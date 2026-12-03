@@ -151,7 +151,7 @@ class TestSingleUserMode(unittest.TestCase):
         d = self._prepare()
         import shutil as _shutil
         src = Path(__file__).resolve().parent.parent / "siu_memory"
-        if src.exists():
+        if src.exists() and not (d / "siu_memory").exists():
             _shutil.copytree(src, d / "siu_memory")
         port = support.free_port()
         mod = support.load_module(d, port, single_user=True)

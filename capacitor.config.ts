@@ -15,7 +15,9 @@ const config: CapacitorConfig = {
   appName: 'SIU',
   webDir: 'capacitor-www',
   server: {
-    url: 'https://node.tail4e48f0.ts.net',
+    // 模板值：留空表示离线壳，不指向任何人的私人部署。
+    // 需要远程加载时用环境变量 SIU_REMOTE_URL，或在本地临时改这一行（不要提交）。
+    url: process.env.SIU_REMOTE_URL || '',
     cleartext: false,
     androidScheme: 'https',
   },

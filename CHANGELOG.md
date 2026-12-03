@@ -2,6 +2,40 @@
 
 格式：`日期 | 版本 | 范围 | 变更`。每条变更注明【实测】/【静态】/【未验证】。
 
+## 2026-12-04 ｜ v2.1 ｜ Personal Context Core（后端语义收口）
+
+### 用户控制权落到后端
+- **记忆使用权限与生命周期分离**：`memories` 新增 `usage_enabled` / `usage_updated_at`（启动时自动补列，旧库默认 1）。`status` 只表达 active/superseded/deleted，`usage_enabled=0` 只表达"仍然存在但不许进模型"。
+  - 新增 `POST /memory/usage {memory_id, enabled}`；`GET /memory/list` 仍能看到被禁用条目，`/memory/search` 默认剔除，`/memory/restore` 只做 deleted→active、不会顺手把权限改回 1。
+  - 【实测】`tests/test_memory_usage.py` 6 例；真实出站捕获：禁用后 3 轮 `/chat` 请求体均无该记忆，重启后仍无，恢复后重新出现；删除后再恢复权限不复活。
+- **画像否认/禁止推断持久化**：新增 `profile_denials`（tombstone，唯一键 `user_id+dimension+key`）与 `profile_suppressions`。
+  - `POST /profile/deny {entry_id, reason?}`（维度/键由后端按 entry_id 查，不信客户端）；`POST /profile/suppress {dimension, enabled, reason?}`；`GET /profile/suppressed`。
+  - `upsert(source=inferred|memory)` 遇到否认/抑制直接返回 None；换 entry_id、重启、清缓存都不复活；只有 `source=user` 可以覆盖否认。
+  - 【实测】`tests/test_profile_deny.py` 6 例（含 HTTP 投影后仍不复活）。
+- **主动提问统一策略**：`policy_status()` 成为唯一资格判断，`/proactive/queue`、`/proactive/next`、桌面通知共用。
+  - `queue.pending` 只含当前可见候选（暂停/静默时段/额度用尽/静音主题/禁用主题/超过 14 天）；`pending_all` 与 `blocked_pending`（带 `block_reason`）保留内部审计；新增 `counts` 与 `policy`。
+  - `POST /proactive/mute {permanent:true}` 落 `until_at=NULL`；新增 `POST /proactive/unmute {mute_id|topic}`。
+  - 【实测】`tests/test_proactive_policy.py` 8 例。
+
+### 隐私策略成为后端权威
+- 新增 `siu_privacy_settings.py`：`allow_memory`、`allowed_memory_types`、`remote_sensitivity`（默认只有 normal）、`local_sensitivity`、`temporary_grants`、`policy`。`GET/POST /privacy/settings`，重启/换浏览器仍生效。
+- `/health` 增加 `runtime.{scope,reason,policy}`；scope 只描述 base_url 是否回环，并明确"回环也可能是转发到远程"。
+- 所有出站模型调用（对话、标题、推送摘要、工具结果）统一按策略遮盖；`/context/preview` 可在不烧额度的前提下断言实际会发送的 system。
+- 【实测】`tests/test_privacy_gateway.py` 3 例（远程时 sensitive 不进 system、private 需授权、allow_memory=false 全关）。
+
+### 统一上下文
+- `memory_types` 语义修正：缺失=不限，`[]`=零类型，非法值忽略；服务端 `allowed_memory_types` 只能进一步收窄。
+- `context_used` 新增 `items[{id,type,label,reason,source,confirmed}]` 与 `dropped{privacy,budget,disabled,type}`；保留 `memory/profile/task/timeline` 分组与 `memory_used` 兼容。
+- 记忆被禁用/删除后，由它派生的画像条目与时间线变更同样被剔除（堵住旁路）。
+- 【实测】`tests/test_context_core.py` 8 例。
+
+### 备份与契约
+- `GET /export/bundle`、`POST /import/bundle`：记忆（含权限位）+ 画像否认/抑制 + 主动提问设置/静音/问题 + 隐私策略；幂等。【实测】`tests/test_backup_bundle.py`。
+- 新增机器可读契约 `docs/api_contract_2_1.json` 与契约测试：implemented 路径必须真实存在，planned 路径不得出现在源码里。
+- 【实测】全量 `Ran 119 tests / OK`（本轮新增 42 项）。
+- 清理：`capacitor.config.ts` 移除个人 Tailscale 域名，改为 `SIU_REMOTE_URL` 模板。
+- 【未验证】GitHub Actions 未在远端实跑；真实 8787 实例未重启，运行中的旧进程仍是 2.0 代码。
+
 ## 2026-12-03 ｜ v2.0-dev ｜ Phase 0 补充：single-user mode 默认开启（可 env 回退）
 
 ### 变更

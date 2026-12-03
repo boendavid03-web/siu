@@ -140,7 +140,7 @@ class TestProactiveEngine(unittest.TestCase):
         cands = pe.generate_candidates(now=NOON)
         self.assertFalse(any(c["topic"] == "role" for c in cands))
 
-        q = pe.queue()
+        q = pe.queue(now=NOON)
         self.assertEqual(len(q["muted"]), 1)
         self.assertEqual(q["muted"][0]["topic"], "role")
 
@@ -165,7 +165,7 @@ class TestProactiveEngine(unittest.TestCase):
         self.assertTrue(any("邓博元" in e["value"] for e in profile_items))
 
         # 队列状态：已回答
-        q = pe.queue()
+        q = pe.queue(now=NOON)
         self.assertEqual(len(q["answered"]), 1)
         self.assertEqual(q["answered"][0]["answer"], "我叫邓博元，电子信息工程大三")
 
@@ -232,7 +232,7 @@ class TestProactiveEngine(unittest.TestCase):
         pe, _ = _make_engine(self.db, "user_a", FakeMemoryStore())
         nxt = pe.select_next(now=NOON)
         pe.skip(nxt["candidate"]["id"])
-        q = pe.queue()
+        q = pe.queue(now=NOON)
         self.assertEqual(len(q["skipped"]), 1)
         self.assertEqual(q["answered"], [])
 
@@ -244,7 +244,7 @@ class TestProactiveEngine(unittest.TestCase):
         cands = pe.generate_candidates(now=NOON)
         self.assertTrue(cands)
 
-        q = pe.queue()
+        q = pe.queue(now=NOON)
         pending_ids = {p["qid"] for p in q["pending"]}
         # 生成的候选全部出现在 pending 队列里
         for c in cands:
@@ -258,12 +258,12 @@ class TestProactiveEngine(unittest.TestCase):
     def test_generate_candidates_idempotent(self):
         pe, _ = _make_engine(self.db, "user_a", FakeMemoryStore())
         pe.generate_candidates(now=NOON)
-        pending_first = pe.queue()["pending"]
+        pending_first = pe.queue(now=NOON)["pending"]
         count_first = len(pending_first)
         self.assertGreater(count_first, 0)
 
         pe.generate_candidates(now=NOON)
-        pending_second = pe.queue()["pending"]
+        pending_second = pe.queue(now=NOON)["pending"]
         self.assertEqual(len(pending_second), count_first)
 
         # 同一 (topic, question) 指纹不重复插入
@@ -295,7 +295,7 @@ class TestProactiveEngine(unittest.TestCase):
         pe, _ = _make_engine(self.db, "user_a", FakeMemoryStore())
         pe.generate_candidates(now=NOON)
 
-        pending = pe.queue()["pending"]
+        pending = pe.queue(now=NOON)["pending"]
         self.assertTrue(pending)
         first = pending[0]
         # 必备对外字段
@@ -309,7 +309,7 @@ class TestProactiveEngine(unittest.TestCase):
         res = pe.answer(first["id"], "队列条目闭环回答")
         self.assertFalse(res["already_answered"])
 
-        answered = pe.queue()["answered"]
+        answered = pe.queue(now=NOON)["answered"]
         self.assertTrue(answered)
         ans = answered[0]
         self.assertIn("id", ans)
@@ -327,3 +327,4 @@ class TestProactiveEngine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

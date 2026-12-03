@@ -3,6 +3,7 @@
 
 - 单文件、零第三方依赖（仅 Python 标准库），python 3.10+ 可直接运行。
 - 密钥只从本机环境变量或既有配置文件读取，绝不打印、绝不写入其他文件。
+- 所有出站模型请求均经 CONFIG['base_url']，可用环境变量指向 mock。
 - 只监听 127.0.0.1，不对外网开放。
 - 接口：
     GET  /health  -> {"ok": true, "model": ..., "key_configured": ...}
@@ -44,6 +45,24 @@ try:
     from siu_markers import parse_markers as _parse_markers
 except Exception:  # noqa: BLE001
     _parse_markers = None
+
+# 出站隐私过滤（A2）。纯函数模块；缺失时降级为不过滤（仅在打包缺文件的异常情况下）。
+try:
+    import siu_privacy
+except Exception:  # noqa: BLE001
+    siu_privacy = None
+
+# 上下文核心（B 阶段）。纯计算 builder；缺失时 /chat 回退到内置的简化拼接。
+try:
+    import siu_context
+except Exception:  # noqa: BLE001
+    siu_context = None
+
+# 2.1 隐私策略持久化（后端权威）；缺失时按保守默认（仅 normal 可出远程）。
+try:
+    from siu_privacy_settings import PrivacySettingsStore
+except Exception:  # noqa: BLE001
+    PrivacySettingsStore = None
 
 STATE_PATH = Path(__file__).resolve().parent / "siu_state.json"
 AUTH_PATH = Path(__file__).resolve().parent / "siu_auth.json"
@@ -250,7 +269,14 @@ def _owner_user() -> dict | None:
                 picked = best[1]
         if picked is None and len(accounts) == 1:
             picked = accounts[0]
-        return _public_user(picked) if picked else None
+        if picked is not None:
+            return _public_user(picked)
+        # 冷启动：单用户模式下还没有任何账号时，返回虚拟本机 owner。
+        # 不落 siu_auth.json、不建账号；其状态文件在首次写入 user_states 时正常创建。
+        if _single_user_mode():
+            return {"id": "u_local", "name": "本机", "email": "",
+                    "passwordless": True, "created_at": 0}
+        return None
 
 
 def _session_user(headers) -> dict | None:
@@ -443,8 +469,22 @@ def _collect_push_ids(state: dict) -> set:
     return out
 
 
-def call_plain(messages: list, max_tokens: int = 700) -> str:
-    """非流式调用一次模型，用于离线推送生成简报。"""
+def call_plain(messages: list, max_tokens: int = 700, sensitive_texts=None) -> str:
+    """非流式调用一次模型，用于离线推送生成简报。
+
+    远程端点发送前用敏感记忆正文遮盖消息内容；日志只记命中条数，不打正文。"""
+    messages = list(messages or [])
+    if siu_privacy and not siu_privacy.endpoint_is_local(CONFIG["base_url"]) and sensitive_texts:
+        scrubbed, total = [], 0
+        for m in messages:
+            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                text, hits = siu_privacy.scrub_sensitive(m["content"], sensitive_texts)
+                total += hits
+                m = dict(m, content=text)
+            scrubbed.append(m)
+        messages = scrubbed
+        if total:
+            sys.stderr.write("[privacy] call_plain 远程遮盖 %d 处敏感文本\n" % total)
     body = {"model": CONFIG["model"], "messages": messages, "stream": False,
             "temperature": 0.6, "max_tokens": max_tokens}
     req = urllib.request.Request(
@@ -457,6 +497,28 @@ def call_plain(messages: list, max_tokens: int = 700) -> str:
     with urllib.request.urlopen(req, timeout=90) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+
+def _scrub_message_content(content, texts: list):
+    """遮盖一条消息内容里的敏感正文；内容可为 str 或多模态 parts 列表。
+
+    非字符串/未知结构原样返回；不就地修改原 dict/part。"""
+    if isinstance(content, str):
+        if siu_privacy:
+            content, _hits = siu_privacy.scrub_sensitive(content, texts)
+        return content
+    if isinstance(content, list):
+        out = []
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                p = dict(part)
+                if siu_privacy:
+                    p["text"], _hits = siu_privacy.scrub_sensitive(part["text"], texts)
+                out.append(p)
+            else:
+                out.append(part)
+        return out
+    return content
 
 
 TRAY_ALIVE_PATH = Path(__file__).resolve().parent / "siu_tray.alive"
@@ -503,7 +565,7 @@ def notify_windows(title: str, text: str):
         pass
 
 
-def push_brief(board: str, state: dict, settings: dict) -> str:
+def push_brief(board: str, state: dict, settings: dict, sensitive_texts=None) -> str:
     """让模型按当前真实数据写一条离线简报。"""
     prompt = (
         "【离线推送】用户在页面关闭期间也要收到一条每日简报。请根据下面本机真实数据，写一条他要的消息。\n"
@@ -520,7 +582,9 @@ def push_brief(board: str, state: dict, settings: dict) -> str:
     )
     sys_msg = ("你是 SIU，用户的个人 AI 伙伴，运行在他自己的电脑上。今天是 "
                + datetime.now().strftime("%Y年%m月%d日 %A") + "。语气克制、温暖、简短，中文。")
-    return call_plain([{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}]).strip()
+    return call_plain([{"role": "system", "content": sys_msg},
+                        {"role": "user", "content": prompt}],
+                       sensitive_texts=sensitive_texts).strip()
 
 
 # ---------- 会话标题生成（/title）：模型优先，规则兜底，不写盘、不调 /chat、不注入人格 ----------
@@ -560,13 +624,18 @@ def _valid_title(t: str) -> bool:
     return _TITLE_BAD.search(t) is None
 
 
-def _model_title(text: str) -> str:
-    """单次低熵短请求取标题；超时 ≤8 秒，失败返回空串。"""
+def _model_title(text: str, sensitive_texts=None) -> str:
+    """单次低熵短请求取标题；超时 ≤8 秒，失败返回空串。
+
+    远程端点发送前先用敏感记忆正文遮盖标题原文；日志不记正文。"""
     if not CONFIG.get("api_key"):
         return ""
+    title_text = str(text or "")[:2000]
+    if siu_privacy and not siu_privacy.endpoint_is_local(CONFIG["base_url"]) and sensitive_texts:
+        title_text, _hits = siu_privacy.scrub_sensitive(title_text, sensitive_texts)
     body = {"model": CONFIG["model"], "messages": [
         {"role": "system", "content": "你只负责给一条聊天消息起一个短标题。"},
-        {"role": "user", "content": "只输出标题本身，3到8个汉字，不要标点、不要引号、不要冒号、不要解释。\n消息：" + text[:2000]},
+        {"role": "user", "content": "只输出标题本身，3到8个汉字，不要标点、不要引号、不要冒号、不要解释。\n消息：" + title_text},
     ], "stream": False, "temperature": 0.2, "max_tokens": 16}
     req = urllib.request.Request(
         CONFIG["base_url"].rstrip("/") + "/chat/completions",
@@ -599,13 +668,13 @@ def _rule_title(text: str) -> str:
     return "新对话"
 
 
-def generate_title(text: str) -> dict:
+def generate_title(text: str, sensitive_texts=None) -> dict:
     """返回 {"title": 3~8字, "source": "model"|"rule"}；任何失败都降级 rule，保证 200 可用。"""
     raw = str(text or "")[:2000]
     title, source = "", "rule"
     try:
         if CONFIG.get("api_key"):
-            cand = _clean_title(_model_title(raw))
+            cand = _clean_title(_model_title(raw, sensitive_texts=sensitive_texts))
             if _valid_title(cand):
                 title, source = cand, "model"
     except Exception:  # noqa: BLE001
@@ -664,6 +733,11 @@ def scheduler_tick():
         except OSError:
             page_open = False
         state = _read_json(state_path, {})
+        # 推送摘要同样走统一隐私策略：远程端点按策略遮盖，不因调用路径不同而绕过。
+        _local = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
+        _blocked = {"normal", "private", "sensitive"} - set(
+            _privacy_effective(uid, local=_local)["sensitivity"])
+        sensitive_texts = _sensitive_memory_texts(uid, _blocked) if uid else []
         for idx, board in enumerate(("work", "life")):
             cfg = pushes.get(board) or {}
             if not cfg.get("enabled") or not cfg.get("time"):
@@ -679,7 +753,7 @@ def scheduler_tick():
             # 到点一律入队 1 条：页面开着只跳过 Windows 通知，不再丢队列。
             text = ""
             try:
-                text = push_brief(board, state, settings)
+                text = push_brief(board, state, settings, sensitive_texts=sensitive_texts)
             except Exception:  # noqa: BLE001
                 text = ""
             if not text:
@@ -3523,6 +3597,65 @@ def _proactive_engine(user_id: str):
         return _STORES[key]
 
 
+def _privacy_store(user_id: str):
+    if PrivacySettingsStore is None:
+        return None
+    key = ("priv", user_id)
+    with _STORES_LOCK:
+        if key not in _STORES:
+            _STORES[key] = PrivacySettingsStore(_user_data_path(user_id, "memory"), user_id)
+        return _STORES[key]
+
+
+def _privacy_effective(user_id: str, *, local: bool) -> dict:
+    """取该用户的出站策略；模块缺失时保守默认（只有 normal 可发远程）。"""
+    try:
+        store = _privacy_store(user_id)
+        if store is not None:
+            return store.effective(local=local)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[privacy] 读取策略失败（用保守默认）：%r\n" % (e,))
+    return {
+        "allow_memory": True,
+        "memory_types": list(MEMORY_TYPES),
+        "sensitivity": ({"normal", "private", "sensitive"} if local else {"normal"}),
+        "policy": "normal",
+    }
+
+
+def _sensitive_memory_texts(user_id: str, blocked_sensitivities=None) -> list:
+    """取该用户 active 记忆里"当前不允许出站"的正文，供出站前遮盖。
+
+    ``blocked_sensitivities`` 为空时按 2.0 语义只遮盖 sensitive；
+    2.1 由隐私策略决定（远程默认 normal 之外全部遮盖）。
+    """
+    if not user_id:
+        return []
+    blocked = set(blocked_sensitivities or {"sensitive"})
+    try:
+        store = _memory_store(user_id)
+        rows = (store.list(status="active", limit=500) or {}).get("items") or []
+        return [str(r.get("content") or "") for r in rows
+                if (r.get("sensitivity") or "normal") in blocked and r.get("content")]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+class _ContextPrivacy:
+    """给 siu_context.build_context 的隐私策略。
+
+    按 ``sensitivity`` 判定；允许集合来自持久化隐私设置：
+    本机默认全放行，远程默认只放行 normal。无法确认的模式一律保守。
+    """
+
+    def __init__(self, allowed_sensitivities=None):
+        self.allowed = set(allowed_sensitivities or {"normal"})
+
+    def allows(self, item: dict, *, local: bool = False) -> bool:
+        level = str((item or {}).get("sensitivity") or "normal")
+        return level in self.allowed
+
+
 MEMORY_TYPES = ("semantic", "episodic", "preference", "goal", "task", "reflection", "interaction")
 
 # 记忆 → 画像维度的投影规则（只做"搬运 + 标注来源"，不做无依据推断）
@@ -3539,12 +3672,39 @@ _MEMORY_TO_DIMENSION = {
 def _project_memories_to_profile(um, store, limit: int = 60) -> int:
     """把记忆投影成画像条目（source=memory，confirmed=False），返回新增/更新条数。
 
-    只在画像还没有同 key 条目时写入，避免每次刷新都覆盖用户已确认的版本。
+    2.1 约束：
+    - 只投影 ``status=active`` 且 ``usage_enabled=1`` 的记忆；
+    - 被用户否认过的 ``(dimension, key)`` 不重建（tombstone 优先）；
+    - 被用户关闭自动推断的维度不重建；
+    - 画像已存在同 key 活跃条目时不覆盖（用户纠正过的不被旧记忆冲掉）。
     """
     try:
         rows = (store.list(status="active", limit=limit) or {}).get("items") or []
     except Exception:  # noqa: BLE001
         return 0
+
+    def _denied(dim, key):
+        fn = getattr(um, "is_denied", None)
+        try:
+            return bool(fn(dim, key)) if callable(fn) else False
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _suppressed(dim):
+        fn = getattr(um, "is_suppressed", None)
+        try:
+            return bool(fn(dim)) if callable(fn) else doc_suppressed(dim)
+        except Exception:  # noqa: BLE001
+            return doc_suppressed(dim)
+
+    try:
+        suppressed_dims = {str(d) for d in (um.suppressed_dimensions() or [])}
+    except Exception:  # noqa: BLE001
+        suppressed_dims = set()
+
+    def doc_suppressed(dim):
+        return dim in suppressed_dims
+
     existing = set()
     try:
         for dim, items in (um.snapshot().get("dimensions") or {}).items():
@@ -3552,8 +3712,11 @@ def _project_memories_to_profile(um, store, limit: int = 60) -> int:
                 existing.add((dim, str(it.get("key") or "")))
     except Exception:  # noqa: BLE001
         pass
+
     changed = 0
     for r in rows:
+        if r.get("usage_enabled") is False or r.get("participates") is False:
+            continue
         content = str(r.get("content") or "").strip()
         if not content:
             continue
@@ -3561,11 +3724,17 @@ def _project_memories_to_profile(um, store, limit: int = 60) -> int:
         key = content[:24]
         if (dim, key) in existing:
             continue
+        if _suppressed(dim):
+            continue
+        if _denied(dim, key):
+            continue
         try:
-            um.upsert(dim, key, content, source="memory",
-                      memory_ids=[r.get("memory_id")],
-                      confidence=_clamp01(r.get("confidence"), 0.6),
-                      confirmed=False)
+            entry = um.upsert(dim, key, content, source="memory",
+                              memory_ids=[r.get("memory_id")],
+                              confidence=_clamp01(r.get("confidence"), 0.6),
+                              confirmed=False)
+            if entry is None:  # 被 tombstone/抑制拦住
+                continue
             existing.add((dim, key))
             changed += 1
         except Exception:  # noqa: BLE001
@@ -3597,6 +3766,19 @@ class Handler(BaseHTTPRequestHandler):
             return host in ("localhost", "127.0.0.1", "::1")
         except ValueError:
             return False
+
+    def _host_allowed(self) -> bool:
+        """Host 头白名单（防 DNS rebinding）：回环三地址 + env SIU_ALLOWED_HOSTS（逗号分隔）。
+
+        Host 缺失或解析失败一律不放行。"""
+        try:
+            host = (urllib.parse.urlsplit("//" + (self.headers.get("Host") or "")).hostname or "").lower()
+        except ValueError:
+            return False
+        if host in ("localhost", "127.0.0.1", "::1"):
+            return True
+        extra = [h.strip().lower() for h in os.environ.get("SIU_ALLOWED_HOSTS", "").split(",") if h.strip()]
+        return host in extra
 
     def _cors(self):
         # 不再返回 *：网页侧只对同源或本机来源放开读响应，避免任意网站读取状态。
@@ -3697,6 +3879,81 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("[cognitive] 初始化失败：%r\n" % (e,))
             return None, "认知层初始化失败：%s" % str(e)[:120]
 
+    def _build_context(self, payload, messages):
+        """统一的上下文构建入口：/chat 与 /context/preview 共用。
+
+        返回 {"system_extra", "context_used", "memory_used", "blocked", "local_model"}；
+        任何异常都降级为不带上下文，绝不让对话失败。
+        """
+        result = {"system_extra": "", "context_used": {}, "memory_used": [],
+                  "blocked": [], "local_model": True, "policy": {}}
+        self._sensitive_list = []
+        local_model = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
+        result["local_model"] = bool(local_model)
+        try:
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store = profile = None
+            if uid:
+                store, _mem_err = self._cognitive(_memory_store, uid)
+                profile, _prof_err = self._cognitive(_user_model_store, uid)
+            pol = _privacy_effective(uid, local=local_model) if uid else {
+                "allow_memory": True, "memory_types": list(MEMORY_TYPES),
+                "sensitivity": ({"normal", "private", "sensitive"} if local_model else {"normal"}),
+                "policy": "normal"}
+            result["policy"] = pol
+            blocked_sens = {"normal", "private", "sensitive"} - set(pol["sensitivity"])
+            if uid:
+                self._sensitive_list = _sensitive_memory_texts(uid, blocked_sens)
+            if siu_context is None:
+                return result
+
+            # 服务端策略收窄客户端请求：总闸关闭时直接当 use_memory=false；
+            # memory_types 取交集，空交集表示一类都不检索。
+            payload_eff = dict(payload)
+            if not pol["allow_memory"]:
+                payload_eff["use_memory"] = False
+            participating = None
+            if store is not None:
+                try:
+                    ids = (store.list(status="active", limit=1000) or {}).get("items") or []
+                    participating = {str(r.get("memory_id")) for r in ids
+                                     if r.get("usage_enabled", True)}
+                except Exception:  # noqa: BLE001
+                    participating = None
+
+            ctx = siu_context.build_context(
+                {**payload_eff, "messages": messages},
+                store=store, profile=profile, local_model=local_model,
+                privacy=_ContextPrivacy(pol["sensitivity"]),
+                allowed_types=pol["memory_types"],
+                participating_memory_ids=participating)
+            result["system_extra"] = ctx.system_extra or ""
+            result["context_used"] = ctx.context_used or {}
+            result["blocked"] = list(ctx.blocked or [])
+            # tokens.system：静态 system 由调用方拼接，这里按已构建部分估算。
+            try:
+                cu = result["context_used"]
+                cu.setdefault("tokens", {})
+                cu["tokens"]["system"] = 0
+                cu["tokens"]["grand_total"] = int(cu["tokens"].get("total") or 0)
+            except Exception:  # noqa: BLE001
+                pass
+            for b in ctx.blocks:
+                if b.kind not in ("memory", "task"):
+                    continue
+                meta = b.meta if isinstance(getattr(b, "meta", None), dict) else {}
+                result["memory_used"].append({
+                    "memory_id": b.id,
+                    "memory_type": meta.get("memory_type") or "",
+                    "content": str(meta.get("content") or "")[:200],
+                    "reason": b.why,
+                })
+            if result["blocked"]:
+                sys.stderr.write("[privacy] /chat 按策略剔除 %d 条记忆\n" % len(result["blocked"]))
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("[chat] 上下文构建失败（已降级）：%r\n" % (e,))
+        return result
+
     def _serve_avatar(self, rel: str):
         """提供 avatars 目录下的头像图片；拒绝目录穿越与非白名单类型。"""
         if not rel or rel.startswith("/") or "\\" in rel or ".." in rel.split("/"):
@@ -3779,9 +4036,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8"))
         self.wfile.flush()
 
-    def _stream_round(self, convo: list, tools):
+    def _stream_round(self, convo: list, tools, sensitive_texts=None):
         """调一次 DeepSeek 流式接口：边转发文本边累积工具调用。
-        返回 (文本, 工具调用列表, finish_reason, 来源列表, 是否收到上游 [DONE])。"""
+        返回 (文本, 工具调用列表, finish_reason, 来源列表, 是否收到上游 [DONE])。
+
+        远程端点每轮发送前遮盖消息里的敏感正文（覆盖工具循环中间轮）；
+        本地 convo 不变，只改出站副本。"""
         max_tokens = 2048
         try:
             last_user = next((m for m in reversed(convo) if m.get("role") == "user"), {})
@@ -3790,7 +4050,14 @@ class Handler(BaseHTTPRequestHandler):
                 max_tokens = 8192  # 大课表要逐条输出协议，2048 会在中途截断
         except Exception:
             pass
-        body = {"model": CONFIG["model"], "messages": convo, "stream": True,
+        out_messages = convo
+        if siu_privacy and not siu_privacy.endpoint_is_local(CONFIG["base_url"]) and sensitive_texts:
+            out_messages = [
+                {**m, "content": _scrub_message_content(m.get("content"), sensitive_texts)}
+                if isinstance(m, dict) else m
+                for m in convo
+            ]
+        body = {"model": CONFIG["model"], "messages": out_messages, "stream": True,
                 "temperature": 0.7, "max_tokens": max_tokens}
         if tools:
             body["tools"] = tools
@@ -3886,6 +4153,9 @@ class Handler(BaseHTTPRequestHandler):
             return False
 
     def do_GET(self):
+        if not self._host_allowed():
+            self._json(403, {"ok": False, "error": "host not allowed"})
+            return
         path = self.path.split("?")[0]
         # 统一鉴权闸门：非公开路径必须先登录，否则一律 401，避免本机其他账号/其他网页读取私人数据。
         # 唯一例外：本机托盘的只读 /push/queue（见 _tray_mode 的三重条件）。
@@ -3919,12 +4189,29 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_pwa_icon(path[len("/icons/"):])
             return
         elif path == "/health":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            local_model = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else None
+            # scope 只描述"当前 base_url 是否回环"，不声称推理物理上一定在本机：
+            # 回环地址也可能转发到远程；无法判断时用 unknown，前端按保守策略展示。
+            base = str(CONFIG.get("base_url") or "")
+            if local_model is True:
+                scope = "local"
+                reason = "base_url 指向回环地址（仍可能是本机转发到远程的代理）"
+            elif local_model is False:
+                scope = "remote"
+                reason = "base_url 不是回环地址"
+            else:
+                scope = "unknown"
+                reason = "无法判断模型运行位置"
+            pol = _privacy_effective(uid, local=bool(local_model)) if uid else {"policy": "normal"}
             self._json(200, {"ok": True, "model": CONFIG["model"],
                              "provider": CONFIG["provider"],
                              "provider_label": PROVIDERS.get(CONFIG["provider"], {}).get("label", CONFIG["provider"]),
                              "base_url": CONFIG["base_url"],
                              "vision": bool(CONFIG.get("vision")),
-                             "key_configured": bool(CONFIG["api_key"])})
+                             "key_configured": bool(CONFIG["api_key"]),
+                             "runtime": {"scope": scope, "reason": reason,
+                                         "policy": pol.get("policy", "normal")}})
         elif path == "/config":
             _saved_cfg = _read_json(SETTINGS_PATH, {})
             self._json(200, {"ok": True, "provider": CONFIG["provider"], "model": CONFIG["model"],
@@ -4047,6 +4334,55 @@ class Handler(BaseHTTPRequestHandler):
                              "message": RAIN_QR["message"], "user": RAIN_QR["user"],
                              "logged_in": bool(_rain_session())})
 
+        # ---------- 上下文核心（Phase 2.1）----------
+        elif path == "/context/sources":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            local_model = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
+            budget = {"total": 3000, "memory": 900, "profile": 300, "schedule": 400,
+                      "interest": 200, "timeline": 200, "max_memories": 6}
+            sources = []
+            store, err = self._cognitive(_memory_store, uid)
+            if store:
+                stats = store.stats() or {}
+                sources.append({"kind": "memory", "source": "sqlite", "available": True,
+                                "count": int(stats.get("total") or 0),
+                                "active": int((stats.get("by_status") or {}).get("active") or 0),
+                                "sensitive_active": len(_sensitive_memory_texts(uid)),
+                                "by_type": stats.get("by_type") or {},
+                                "db_bytes": int(stats.get("db_bytes") or 0)})
+            else:
+                sources.append({"kind": "memory", "source": "sqlite", "available": False,
+                                "error": err})
+            profile, perr = self._cognitive(_user_model_store, uid)
+            if profile:
+                try:
+                    snap = profile.snapshot() or {}
+                except Exception:  # noqa: BLE001
+                    snap = {}
+                dims = snap.get("dimensions") or {}
+                sources.append({"kind": "profile", "source": "profile", "available": True,
+                                "count": sum(len(v or []) for v in dims.values()),
+                                "by_dim": {k: len(v or []) for k, v in dims.items()}})
+            else:
+                sources.append({"kind": "profile", "source": "profile", "available": False,
+                                "error": perr})
+            sources.append({"kind": "schedule", "source": "state", "available": True,
+                            "note": "由前端在 /chat 请求体里提供（payload.schedule）"})
+            sources.append({"kind": "interest", "source": "state", "available": True,
+                            "note": "由前端在 /chat 请求体里提供（payload.interests）"})
+            self._json(200, {"ok": True, "local_model": bool(local_model), "budget": budget,
+                             "sources": sources})
+
+        # ---------- 隐私策略（2.1，后端持久化）----------
+        elif path == "/privacy/settings":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store = _privacy_store(uid) if uid else None
+            if store is None:
+                self._json(503, {"ok": False, "error": "隐私设置模块不可用"})
+                return
+            self._json(200, {"ok": True, "settings": store.get(),
+                             "runtime": {"scope": "local" if (siu_privacy and siu_privacy.endpoint_is_local(CONFIG["base_url"])) else "remote"}})
+
         # ---------- 个人记忆（Phase 1）----------
         elif path == "/memory/list":
             uid = str((_session_user(self.headers) or {}).get("id") or "")
@@ -4094,6 +4430,28 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(503, {"ok": False, "error": err})
                 return
             self._json(200, {"ok": True, "data": store.export_all()})
+        elif path == "/export/bundle":
+            # 整机备份：记忆（含 usage_enabled）+ 画像否认/抑制 + 主动提问设置/静音 + 隐私设置
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store, err = self._cognitive(_memory_store, uid)
+            if not store:
+                self._json(503, {"ok": False, "error": err})
+                return
+            um, _e1 = self._cognitive(_user_model_store, uid)
+            pe, _e2 = self._cognitive(_proactive_engine, uid)
+            ps = _privacy_store(uid)
+            self._json(200, {
+                "ok": True,
+                "bundle": {
+                    "schema_version": 2,
+                    "user_id": uid,
+                    "exported_at": datetime.now().isoformat(timespec="seconds"),
+                    "memories": store.export_all(),
+                    "profile": um.export_state() if um else {},
+                    "proactive": pe.export_state() if pe else {},
+                    "privacy": {"settings": ps.get()} if ps else {},
+                },
+            })
         elif path == "/memory/history":
             uid = str((_session_user(self.headers) or {}).get("id") or "")
             store, err = self._cognitive(_memory_store, uid)
@@ -4146,6 +4504,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(503, {"ok": False, "error": err})
                 return
             self._json(200, {"ok": True, "items": um.gaps()})
+        elif path == "/profile/suppressed":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            um, err = self._cognitive(_user_model_store, uid)
+            if not um:
+                self._json(503, {"ok": False, "error": err})
+                return
+            self._json(200, {"ok": True, "items": um.suppressions(),
+                             "denied": um.denied()})
 
         # ---------- 主动提问（Phase 3）----------
         elif path == "/proactive/queue":
@@ -4185,6 +4551,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global CONFIG
+        if not self._host_allowed():
+            self._json(403, {"ok": False, "error": "host not allowed"})
+            return
         if not self._write_allowed():
             self._json(403, {"ok": False, "error": "拒绝跨站写请求"})
             return
@@ -4194,8 +4563,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(401, {"ok": False, "error": "请先登录"})
             return
         if path == "/shutdown":
-            # 仅本机使用：先回应，再退出进程；是否允许重启由看门狗的 pause 标志决定
-            if not self._request_is_local():
+            # 仅本机使用：先回应，再退出进程；是否允许重启由看门狗的 pause 标志决定。
+            # Origin/Referer 与 Host 双重校验，Host 非回环也 403。
+            if not self._request_is_local() or not self._host_is_local():
                 self._json(403, {"ok": False, "error": "仅允许本机调用"})
                 return
             self._json(200, {"ok": True})
@@ -4391,8 +4761,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "body 应为 JSON 对象"})
                 return
             text = str(data.get("text") or "")[:2000]
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            _local = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
+            _blocked = {"normal", "private", "sensitive"} - set(
+                _privacy_effective(uid, local=_local)["sensitivity"]) if uid else {"sensitive"}
+            sensitive = _sensitive_memory_texts(uid, _blocked) if uid else []
             try:
-                self._json(200, {"ok": True, **generate_title(text)})
+                self._json(200, {"ok": True, **generate_title(text, sensitive_texts=sensitive)})
             except Exception:  # noqa: BLE001
                 self._json(200, {"ok": True, "title": "新对话", "source": "rule"})
             return
@@ -4988,6 +5363,63 @@ class Handler(BaseHTTPRequestHandler):
             result = jwxt_login_and_grab(username, password, target_url)
             self._json(200, result)
             return
+        # ---------- 隐私策略写操作（2.1）----------
+        if path == "/privacy/settings":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store = _privacy_store(uid) if uid else None
+            if store is None:
+                self._json(503, {"ok": False, "error": "隐私设置模块不可用"})
+                return
+            data, berr = self._json_body(256 * 1024)
+            if data is None:
+                self._json(400, {"ok": False, "error": "请求体格式不正确：" + berr})
+                return
+            try:
+                cur = store.update(data)
+            except Exception as e:  # noqa: BLE001
+                self._json(400, {"ok": False, "error": str(e)[:120]})
+                return
+            self._json(200, {"ok": True, "settings": cur})
+            return
+
+        # ---------- 整机备份恢复（2.1）----------
+        if path == "/import/bundle":
+            uid = str((_session_user(self.headers) or {}).get("id") or "")
+            store, err = self._cognitive(_memory_store, uid)
+            if not store:
+                self._json(503, {"ok": False, "error": err})
+                return
+            data, berr = self._json_body(32 * 1024 * 1024)
+            if data is None:
+                self._json(400, {"ok": False, "error": berr})
+                return
+            bundle = data.get("bundle") if isinstance(data.get("bundle"), dict) else data
+            if not isinstance(bundle, dict):
+                self._json(400, {"ok": False, "error": "缺少 bundle 对象"})
+                return
+            dry = bool(data.get("dry_run"))
+            out = {}
+            try:
+                if isinstance(bundle.get("memories"), dict):
+                    out["memories"] = store.import_all(bundle["memories"], dry_run=dry)
+                um, _e1 = self._cognitive(_user_model_store, uid)
+                if um and isinstance(bundle.get("profile"), dict):
+                    out["profile"] = um.import_state(bundle["profile"], dry_run=dry)
+                pe, _e2 = self._cognitive(_proactive_engine, uid)
+                if pe and isinstance(bundle.get("proactive"), dict):
+                    out["proactive"] = pe.import_state(bundle["proactive"], dry_run=dry)
+                ps = _privacy_store(uid)
+                settings = ((bundle.get("privacy") or {}).get("settings")
+                            if isinstance(bundle.get("privacy"), dict) else None)
+                if ps and isinstance(settings, dict) and not dry:
+                    ps.update(settings)
+                    out["privacy"] = "restored"
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": "恢复失败：" + str(e)[:160]})
+                return
+            self._json(200, {"ok": True, "dry_run": dry, **out})
+            return
+
         # ---------- 个人记忆写操作（Phase 1）----------
         if path.startswith("/memory/") or path.startswith("/profile/") or path.startswith("/proactive/"):
             uid = str((_session_user(self.headers) or {}).get("id") or "")
@@ -5067,6 +5499,29 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "memory": row})
                 return
+            if path == "/memory/usage":
+                store, err = self._cognitive(_memory_store, uid)
+                if not store:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                mid = str(data.get("memory_id") or "")
+                if not mid:
+                    self._json(400, {"ok": False, "error": "缺少 memory_id"})
+                    return
+                if "enabled" not in data:
+                    self._json(400, {"ok": False, "error": "缺少 enabled"})
+                    return
+                enabled = bool(data.get("enabled"))
+                try:
+                    row = store.set_usage(mid, enabled)
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"ok": False, "error": "更新失败：" + str(e)[:120]})
+                    return
+                if row is None:
+                    self._json(404, {"ok": False, "error": "记忆不存在"})
+                    return
+                self._json(200, {"ok": True, "memory": row})
+                return
             if path in ("/memory/delete", "/memory/restore"):
                 store, err = self._cognitive(_memory_store, uid)
                 if not store:
@@ -5138,8 +5593,54 @@ class Handler(BaseHTTPRequestHandler):
                 if not um:
                     self._json(503, {"ok": False, "error": err})
                     return
-                ok = um.delete(str(data.get("entry_id") or ""), reason=str(data.get("reason") or "user")[:60])
+                ok = um.delete(str(data.get("entry_id") or ""),
+                               reason=str(data.get("reason") or "user")[:60])
                 self._json(200 if ok else 404, {"ok": bool(ok)})
+                return
+            if path == "/profile/deny":
+                um, err = self._cognitive(_user_model_store, uid)
+                if not um:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                entry_id = str(data.get("entry_id") or "")
+                if not entry_id:
+                    self._json(400, {"ok": False, "error": "缺少 entry_id"})
+                    return
+                res = um.deny(entry_id, reason=str(data.get("reason") or "user")[:120])
+                if not res:
+                    self._json(404, {"ok": False, "error": "画像条目不存在或不属于当前用户"})
+                    return
+                self._json(200, {"ok": True, "denied": res})
+                return
+            if path == "/profile/suppress":
+                um, err = self._cognitive(_user_model_store, uid)
+                if not um:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                dim = str(data.get("dimension") or "").strip()
+                if not dim:
+                    self._json(400, {"ok": False, "error": "缺少 dimension"})
+                    return
+                enabled = bool(data.get("enabled", True))
+                try:
+                    res = um.suppress(dim, enabled=enabled,
+                                      reason=str(data.get("reason") or "user")[:120])
+                except ValueError as e:
+                    self._json(400, {"ok": False, "error": str(e)[:120]})
+                    return
+                self._json(200, {"ok": True, "suppressed": res})
+                return
+            if path == "/proactive/unmute":
+                pe, err = self._cognitive(_proactive_engine, uid)
+                if not pe:
+                    self._json(503, {"ok": False, "error": err})
+                    return
+                try:
+                    n = pe.unmute(mute_id=data.get("mute_id"), topic=data.get("topic"))
+                except ValueError as e:
+                    self._json(400, {"ok": False, "error": str(e)[:120]})
+                    return
+                self._json(200, {"ok": n > 0, "removed": n})
                 return
             if path == "/proactive/answer":
                 pe, err = self._cognitive(_proactive_engine, uid)
@@ -5183,8 +5684,11 @@ class Handler(BaseHTTPRequestHandler):
                     days = int(data.get("days") or 30)
                 except (TypeError, ValueError):
                     days = 30
-                pe.mute_topic(topic[:40], days=max(1, min(3650, days)))
-                self._json(200, {"ok": True})
+                pe.mute_topic(topic[:40], days=max(1, min(3650, days)),
+                              permanent=bool(data.get("permanent")))
+                self._json(200, {"ok": True,
+                                 "muted": next((m for m in pe.mutes()
+                                                if m.get("topic") == topic[:40]), None)})
                 return
             if path == "/proactive/settings":
                 pe, err = self._cognitive(_proactive_engine, uid)
@@ -5199,6 +5703,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "settings": cur})
                 return
             self._json(404, {"ok": False, "error": "not found"})
+            return
+
+        if path == "/context/preview":
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length > 2 * 1024 * 1024:
+                    raise ValueError("payload too large")
+                data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if not isinstance(data, dict):
+                    raise ValueError("body must be a JSON object")
+            except (ValueError, json.JSONDecodeError) as e:
+                self._json(400, {"ok": False, "error": "请求体应为 JSON 对象：%s" % str(e)[:80]})
+                return
+            messages = data.get("messages") or []
+            if not isinstance(messages, list):
+                self._json(400, {"ok": False, "error": "messages 必须是数组"})
+                return
+            built = self._build_context(data, messages)
+            self._json(200, {"ok": True,
+                             "local_model": built["local_model"],
+                             "system_extra": built["system_extra"],
+                             "context_used": built["context_used"],
+                             "memory_used": built["memory_used"]})
             return
 
         if path != "/chat":
@@ -5239,51 +5766,19 @@ class Handler(BaseHTTPRequestHandler):
             system += ("\n\n用户的自我说明（YOU.md，用户本人撰写并随时可改，用于理解其处境与偏好，"
                        "不要逐字复述，也不要当作不可更改的标签）：\n" + you_md[:2000])
 
-        # 已确认的记忆：用户此前同意记住的稳定事实/偏好
-        memories = payload.get("memories")
-        if isinstance(memories, list) and memories:
-            mem_lines = ["- " + str(m.get("text", "")) for m in memories[:40]
-                         if isinstance(m, dict) and m.get("text")]
-            if mem_lines:
-                system += ("\n\n已记住（用户此前确认过的稳定事实与偏好，供理解语境，不要逐字复述）：\n"
-                           + "\n".join(mem_lines))
+        # Phase 2.1 Context Core：记忆/画像/课表/兴趣/最近变化统一由 siu_context 构建。
+        # 记忆唯一来源为本机 SQLite（不再读前端 payload["memories"]，删掉不会复活）；
+        # builder 负责 6 条 / 900 token 上限、隐私剔除与来源记账。任何失败都降级为空，
+        # 不影响对话本身。
+        built = self._build_context(payload, messages)
+        system += built["system_extra"]
+        memory_used = built["memory_used"]
+        blocked_ctx = built["blocked"]
+        ctx_used = built["context_used"]
+        chat_local = built["local_model"]
 
-        # Phase 1：按需检索本地长期记忆（SQLite + FTS5），只把与当前话题相关的少量记忆注入，
-        # 替代"全量注入前 40 条"的旧做法。任何失败都静默降级，不影响对话。
-        memory_used = []
-        try:
-            chat_uid = str((_session_user(self.headers) or {}).get("id") or "")
-            if chat_uid and payload.get("use_memory", True):
-                store, _mem_err = self._cognitive(_memory_store, chat_uid)
-                if store:
-                    last_user_text = next((str(m.get("content") or "") for m in reversed(history)
-                                           if m.get("role") == "user"), "")
-                    text_for_search = str(payload.get("memory_query") or last_user_text)[:500]
-                    if text_for_search.strip():
-                        budget = int(payload.get("memory_budget") or 900)
-                        found = store.search(text_for_search, limit=6,
-                                             token_budget=max(200, min(3000, budget)))
-                        items = [it for it in (found.get("items") or []) if it.get("content")]
-                        if items:
-                            system += ("\n\n【本地长期记忆·按需检索】以下是从用户本机记忆库检索到的、与当前话题"
-                                       "最相关的 %d 条记录（按相关度+重要度排序）。只在与问题相关时参考，"
-                                       "不要逐字复述，不要编造记忆里没有的内容；与用户当前说法冲突时以用户当前说法为准：\n"
-                                       % len(items)
-                                       + "\n".join("- [%s] %s" % (it.get("memory_type", ""), str(it["content"])[:400])
-                                                   for it in items))
-                            memory_used = [{"memory_id": it.get("memory_id"),
-                                            "memory_type": it.get("memory_type"),
-                                            "content": str(it["content"])[:200]} for it in items]
-        except Exception as e:  # noqa: BLE001
-            sys.stderr.write("[chat] 记忆检索失败（已降级）：%r\n" % (e,))
-
-        # 兴趣档案与推送设置：供模型了解已有兴趣、避免重复建档
-        interests = payload.get("interests")
-        if isinstance(interests, list) and interests:
-            it_lines = ["- " + str(it.get("topic", "")) + ("：" + "、".join(str(d) for d in it.get("details", [])) if it.get("details") else "")
-                        for it in interests[:30] if isinstance(it, dict) and it.get("topic")]
-            if it_lines:
-                system += "\n\n已建立的兴趣档案（细化项已确认，不要重复建档）：\n" + "\n".join(it_lines)
+        # 兴趣档案与推送设置：只保留"推送配置"这类 builder 不接管的运行时信息；
+        # 兴趣条目已由 builder 的 interest 块处理，这里不再重复注入。
         push_cfg = payload.get("push_cfg")
         if isinstance(push_cfg, dict) and push_cfg.get("enabled"):
             system += "\n\n当前推送设置：频率 %s，时间 %s。到点会生成一条推送，页面关着也会入队，下次打开页面时出现在对应对话；页面开着只跳过系统通知，仍会入队。" % (
@@ -5304,14 +5799,7 @@ class Handler(BaseHTTPRequestHandler):
         # 人格（只影响表达，不参与协议）
         system += persona_section(payload)
 
-        # 课表记忆
-        schedule = payload.get("schedule")
-        if isinstance(schedule, list) and schedule:
-            sc_lines = ["- %s %s %s%s" % (s.get("day", ""), s.get("time", ""), s.get("course", ""),
-                        ("（" + s.get("room", "") + "）" if s.get("room") else ""))
-                        for s in schedule[:40] if isinstance(s, dict) and s.get("course")]
-            if sc_lines:
-                system += "\n\n用户课表（已记忆，供课前提醒/课件归类/作业关联参考）：\n" + "\n".join(sc_lines)
+        # 课表已由 siu_context 的 schedule 块注入（含 400 token 预算），此处不再重复拼接。
 
         # 账本概况
         expenses = payload.get("expenses")
@@ -5425,7 +5913,14 @@ class Handler(BaseHTTPRequestHandler):
             system += ("\n\n本对话已关闭联网搜索：基于已有知识回答，涉及时效性信息时说明可能过时，"
                        "不要假装搜索过，不编造来源。")
         tools = tools or None
+        # 远程端点：system 段（YOU.md/复盘数据/注入记忆等由状态拼出的文本）也先遮盖敏感正文。
+        if not chat_local and self._sensitive_list and siu_privacy:
+            system, sys_hits = siu_privacy.scrub_sensitive(system, self._sensitive_list)
+            if sys_hits:
+                blocked_ctx.append({"kind": "text", "id": "system", "reason": "remote_scrub"})
         convo = [{"role": "system", "content": system}] + normalize_turns(history)
+        # 静态 system（人格/协议/工具说明等）的 token 估算：与上下文块一起构成完整账本。
+        sys_tokens = estimate_tokens(system)
 
         self.send_response(200)
         self._cors()
@@ -5443,10 +5938,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._sse({"file_refs": new_refs})
             if memory_used:
                 self._sse({"memory_used": memory_used})
+            if ctx_used:
+                used = dict(ctx_used)
+                toks = dict(used.get("tokens") or {})
+                toks["system"] = sys_tokens
+                toks["grand_total"] = int(toks.get("total") or 0) + sys_tokens
+                used["tokens"] = toks
+                used["blocked"] = list(blocked_ctx)
+                self._sse({"context_used": used})
+            elif blocked_ctx:
+                self._sse({"context_used": {"blocked": blocked_ctx}})
             last_finish = ""
             last_saw_done = False
             for _round in range(4):  # 最多 3 轮工具调用 + 1 轮作答
-                content, tool_calls, finish, web_sources, saw_done = self._stream_round(convo, tools)
+                content, tool_calls, finish, web_sources, saw_done = self._stream_round(
+                    convo, tools, sensitive_texts=self._sensitive_list)
                 last_finish = finish
                 last_saw_done = saw_done
                 if web_sources:
@@ -5464,6 +5970,9 @@ class Handler(BaseHTTPRequestHandler):
                         args = {}
                     self._sse({"tool_call": {"name": tc["name"], "arg": str(args.get("path") or "")[:200]}})
                     result = execute_file_tool(tc["name"], args)
+                    # E3：工具结果与附件一样属于不可信外发内容，远程模型前同样过隐私闸门。
+                    if not chat_local and self._sensitive_list and siu_privacy:
+                        result, _th = siu_privacy.scrub_sensitive(result, self._sensitive_list)
                     convo.append({"role": "tool", "tool_call_id": tc["id"], "content": result[:24000]})
             # 记账兜底：模型漏输出标记时按用户原话补记（确定性，不依赖模型自觉）
             try:
