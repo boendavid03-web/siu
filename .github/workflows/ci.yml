@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, "feature/**"]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests (windows, py3.10)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Python syntax
+        run: |
+          python -m py_compile siu_deepseek_proxy.py siu_markers.py siu_proactive.py siu_user_model.py
+          python -m compileall -q siu_memory tests tools
+
+      - name: JavaScript syntax (inline <script> blocks)
+        run: python tools/js_syntax_check.py "SIU对话原型.html"
+
+      - name: Unit tests
+        env:
+          SIU_SINGLE_USER: "1"
+          SIU_PROXY_PORT: "8799"
+        run: python -m unittest discover -s tests -v
+
+      - name: Privacy scan (no secrets, no user data)
+        run: python tools/privacy_scan.py --strict
