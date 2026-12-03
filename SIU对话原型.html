@@ -4238,23 +4238,26 @@ h1, h2, h3, p, strong, small, li,
   function _ctxDroppedSummary(contextUsed) {
     const d = (contextUsed && typeof contextUsed === 'object' && !Array.isArray(contextUsed)) ? contextUsed.dropped : null;
     if (!d) return '';
-    let privacy = 0, budget = 0, disabled = 0;
+    let privacy = 0, budget = 0, disabled = 0, typeBlocked = 0;
     if (Array.isArray(d)) {
       d.forEach(function (x) {
         if (!x) return;
         const r = String(x.reason || x.kind || '');
         if (/privacy|sensitive|remote|denied/i.test(r)) privacy++;
         else if (/budget|token/i.test(r)) budget++;
+        else if (/type/i.test(r)) typeBlocked++;
         else disabled++;
       });
     } else if (typeof d === 'object') {
       privacy = Number(d.privacy) || 0;
       budget = Number(d.budget) || 0;
       disabled = Number(d.disabled) || 0;
+      typeBlocked = Number(d.type) || 0;
     }
     const parts = [];
     if (privacy) parts.push(privacy + ' 条因隐私未发送');
     if (disabled) parts.push(disabled + ' 条已禁止参与');
+    if (typeBlocked) parts.push(typeBlocked + ' 条类型未允许');
     if (budget) parts.push(budget + ' 条超出预算');
     return parts.join('，');
   }
