@@ -95,3 +95,17 @@ user_memory/
 # ---- 一次性验证脚本/临时目录 ----
 verify_*/
 *.bak*.html
+
+# ---- 单用户模式 / 凭据类文件（仓库里只允许 *.example 模板）----
+.env
+.env.*
+!.env.example
+cookies*.txt
+cookies*.json
+*_cookie*
+*token*
+!*token*example*
+*.pem
+*.key
+secrets*.json
+!secrets*.example.json

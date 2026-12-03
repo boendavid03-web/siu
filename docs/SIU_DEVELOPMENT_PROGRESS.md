@@ -12,7 +12,8 @@ Phase 0 已完成并有自动化测试证据；Phase 1（本地长期记忆）�
 |---|---|---|
 | 记忆 → 画像投影 | 新增 `_project_memories_to_profile()` + `_MEMORY_TO_DIMENSION`，`/profile/snapshot` 前把记忆投影为画像条目（`source=memory`、`confirmed=False`、带 `memory_ids`），只在 (维度, key) 不存在时写入 | 隔离 E2E：3 条记忆 → `dimensions` 3 项；回答一个问题后刷新变 4 项 |
 | 主动队列键名 | `queue()` 三组条目统一为候选形状（`id` 为主键、`qid` 兼容别名，附 `status`/`why`/`expected_update`/`score_parts`） | `test_queue_items_use_id_shape`；E2E 用队列返回的 `id` 回答成功 |
-| 全量测试 | `Ran 71 tests in 8.187s / OK` | 见 `docs/SIU_TEST_REPORT.md` |
+| 单用户模式默认开 | `SIU_SINGLE_USER` 默认 1，登录门旁路（不删代码/接口），`=0` 一键回多账号；前端六类账号入口隐藏、401 不弹 gate | `docs/SIU_SINGLE_USER_MODE.md`；`tests/test_single_user_mode.py` 6 例；隔离实例子进程实测见下方 |
+| 全量测试 | `Ran 77 tests / OK`（含单用户 6 例） | 见 `docs/SIU_TEST_REPORT.md` |
 | 端到端 | 隔离实例走通注册→写记忆→迁移（幂等）→检索→画像→队列→回答→幂等 | 同文档第 4.5 节逐条实测 |
 
 
@@ -30,7 +31,7 @@ Phase 0 已完成并有自动化测试证据；Phase 1（本地长期记忆）�
 
 | 阶段 | 内容 | 状态 | 证据 |
 |---|---|---|---|
-| Phase 0 | Git 基线 / 7 项修复 / 测试骨架 | ✅ 完成 | `tests/test_phase0_security.py`（11 例）、`tests/test_markers_validation.py`（10 例） |
+| Phase 0 | Git 基线 / 7 项修复 / 测试骨架 / **单用户模式默认开（旁路登录门，env 可回退）** | ✅ 完成 | `tests/test_phase0_security.py`（11 例）、`tests/test_markers_validation.py`（10 例）、`tests/test_single_user_mode.py`（6 例） |
 | Phase 1 | 记忆引擎 + 接口 + 迁移 + 管理界面 | ✅ 代码完成 | `tests/test_memory_engine.py`（11）、`tests/test_memory_migration.py`（5）、`tests/test_memory_api.py`（6） |
 | Phase 2 | 用户模型 + 接口 +「AI 眼中的我」 | ✅ 代码完成 | `tests/test_profile_model.py`（8）、`tests/test_profile_api.py` 画像部分 |
 | Phase 3 | 主动引擎 + 接口 + 提问中心 | ✅ 代码完成 | `tests/test_proactive_engine.py`（16）、`tests/test_profile_api.py` 主动部分 |

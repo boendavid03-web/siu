@@ -2,6 +2,23 @@
 
 格式：`日期 | 版本 | 范围 | 变更`。每条变更注明【实测】/【静态】/【未验证】。
 
+## 2026-12-03 ｜ v2.0-dev ｜ Phase 0 补充：single-user mode 默认开启（可 env 回退）
+
+### 变更
+- 新增 `SIU_SINGLE_USER` 开关，**默认开启**：`_session_user()` 在无 token/无效 token 时返回本机 owner，登录门为**旁路**（不删代码、不删接口）。
+  - owner 解析：`SIU_OWNER_ID` > 有 `user_states/siu_state_<uid>.json` 且最近写入的账号 > 唯一账号；只读写 owner 自己那份状态，其他账号文件原样保留。
+  - `siu_auth.json` 只读不写；不新建空状态、不迁移、不合并。
+  - 【实测】`tests/test_single_user_mode.py` 6 例通过（默认开/`0` 回退、无 token 取 owner 状态且不含他人字段、`/auth/me` 带 `single_user`、写入只落 owner 文件、`SIU_OWNER_ID` 覆盖、多账号模式 401 恢复 + 存储层隔离）。
+- `GET /auth/me`、`GET /auth/accounts` 增加 `single_user` 字段，未登录时返回 `200 + user:null` 而不是 401（避免前端在单用户模式下被踢回登录页）。
+- 原 Phase 0 第 3 项「HTTP API 统一鉴权加固」按要求**暂缓**（代码保留，`SIU_SINGLE_USER=0` 即恢复生效）。
+- `.gitignore` 追加凭据类规则：`.env*`、`cookies*.json`、`*token*`、`*.pem`、`*.key`、`secrets*.json`（保留 `*.example` 模板）。
+- 测试支撑 `load_module(..., single_user=False)` 默认按多账号模式加载，保证 Phase 0 鉴权用例仍验证真正的登录门。
+- 前端（`SIU对话原型.html`，9375 行 / 544,911 字节）：`initAuth()` 先探测 `/auth/me` 的 `single_user`，为真则 `setAuthUser({name:"本机"…})` 直进主界面；`openAuthGate`、`siuSwitchAccount`、`handleSiuUnauthorized`、`startApp` 401 分支全部加单用户旁路；个人面板不再渲染"当前账号/切换账号"行，弹窗标题与侧栏卡片只显示用户名、不显示邮箱。登录/注册/邀请码的 HTML 与函数全部保留。
+  - 【静态】`node --check` 两个 script 块 exit=0；源码断言 `singleUser`/`single_user`/`_initAuthMulti`/`syncLocalCard` 均存在；【未验证】无浏览器点击级回归。
+  - 【实测】隔离实例子进程：不设 env → `/auth/me single_user=true user=主人`、`/state 200` 只含 owner 标记；`SIU_SINGLE_USER=0` → `/state 401 请先登录`、`/memory/list 401`；`siu_auth.json` 字节未变、客人状态文件未被改动。
+- 【实测】全量 `Ran 77 tests / OK`。
+- 文档：新增 `docs/SIU_SINGLE_USER_MODE.md`（开关、owner 数据位置、恢复方式、取舍）。
+
 ## 2026-12-03 ｜ v2.0-dev ｜ Phase 1–3 收尾修补
 
 ### 修复 / 新增

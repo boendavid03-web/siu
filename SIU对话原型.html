@@ -4425,19 +4425,22 @@ h1, h2, h3, p, strong, small, li,
   function openProfilePanel() {
     const archived = allThreadIds().filter(function (t) { return meta(t).archived; }).length;
     const threadTrash = trash.filter(function (t) { return t.type === 'thread'; }).length;
-    const rows = [
-      { key: 'account', icon: 'i-settings', title: '当前账号', desc: authUser ? (authUser.name || authUser.email) : '未登录' },
+    let rows = [
+      { key: 'account', icon: 'i-settings', title: '当前账号', desc: authUser ? authUser.name : '未登录' },
       { key: 'archive', icon: 'i-folder', title: '归档对话', desc: archived ? archived + ' 个已归档' : '暂无归档' },
       { key: 'trash', icon: 'i-trash', title: '回收站', desc: '删除的对话与条目都会留在这里，可恢复' },
       { key: 'organize', icon: 'i-edit', title: '项目与标签', desc: projects.length ? projects.length + ' 个项目' : '把对话分组' },
       { key: 'settle', icon: 'i-settings', title: '设置', desc: '外观、密度、简化模式、每日推送' }
     ];
+    // 单用户本机模式：隐藏登出/切换账号入口（函数与 DOM 均保留，仅不渲染该行）
+    if (singleUser) rows = rows.filter(function (r) { return r.key !== 'account'; });
     const html = rows.map(function (r) {
       return '<div class="patch-row siu-pf-row" data-pf="' + r.key + '" style="cursor:pointer;align-items:center">' +
         '<div style="flex:1"><strong>' + r.title + '</strong><small style="display:block;color:var(--muted);font-size:11px">' + r.desc + '</small></div>' +
         '<svg class="icon sm"><use href="#i-chevron"/></svg></div>';
     }).join('');
-    openModal('博元 · 本地账户',
+    const _acctName = (authUser && authUser.name) || '本机';
+    openModal(_acctName + ' · 本地账户',
       '<p style="font-size:12px;color:var(--muted);margin:0 0 8px">数据只在本机 · 归档 ' + archived + ' · 回收站 ' + trash.length + (threadTrash ? '（对话 ' + threadTrash + '）' : '') + '</p>' + html, false);
     const bind = function (key, fn) {
       const el = document.querySelector('[data-pf="' + key + '"]');
@@ -6260,6 +6263,7 @@ h1, h2, h3, p, strong, small, li,
   let OB_KEY = 'siu_onboard_v1';
   let authToken = '';
   let authUser = null;
+  let singleUser = false; // 单用户本机模式：/auth/me 返回 single_user=true 时旁路登录/注册/邀请码/登出/切换/改密
   let authGateMode = 'login';
   let authInviteCode = '';
   let appStarted = false;
@@ -6282,6 +6286,7 @@ h1, h2, h3, p, strong, small, li,
   let siuAuthGateLock = false; // 401 防重入：同一时刻只弹一次登录 gate
   function handleSiuUnauthorized(resp, input) {
     if (!resp || resp.status !== 401) return;
+    if (singleUser) return; // 单用户本机模式：401 不踢回登录页，静默忽略
     const url = typeof input === 'string' ? input : (input && input.url) || '';
     // 登录/注册接口的 401 属于账号名或密码错误，由表单错误提示处理，不弹登录 gate
     if (/\/auth\/(login|register)(\?|$)/.test(url)) return;
@@ -6317,12 +6322,14 @@ h1, h2, h3, p, strong, small, li,
   function authDone(j) {
     if (!j || !j.ok || !j.user) throw new Error(authErrorMessage(j, '登录失败'));
     setAuthUser(j.user, j.token || authToken);
+    syncLocalCard();
     const gate = document.getElementById('siuAuthGate');
     if (gate) gate.remove();
     startApp();
   }
 
   function openAuthGate(mode) {
+    if (singleUser) return; // 单用户本机模式：不弹登录/注册/邀请码页
     authGateMode = mode === 'register' ? 'register' : 'login';
     authInviteCode = '';
     let gate = document.getElementById('siuAuthGate');
@@ -6478,6 +6485,26 @@ h1, h2, h3, p, strong, small, li,
   }
 
   function initAuth() {
+    // 先探测后端运行模式：single_user=true 为单用户本机模式，旁路整套登录/注册/邀请码流程
+    fetch(ENDPOINT + '/auth/me').then(function (r) {
+      return r.json().then(function (j) { return { ok: r.ok, body: j }; });
+    }).then(function (res) {
+      if (res.body && res.body.single_user === true) {
+        singleUser = true;
+        setAuthUser(res.body.user || { id: 'local', name: '本机' }, '');
+        syncLocalCard();
+        startApp();
+        return;
+      }
+      _initAuthMulti();
+    }).catch(function () {
+      // 探针不可用时回退现有多账号逻辑，不阻塞主界面
+      _initAuthMulti();
+    });
+  }
+
+  // 多账号模式：与改造前完全一致（有 token 校验 /auth/me，失败弹登录 gate）
+  function _initAuthMulti() {
     let stored = '';
     try { stored = localStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch (e) { /* 忽略 */ }
     if (!stored) { openAuthGate('login'); return; }
@@ -6487,6 +6514,7 @@ h1, h2, h3, p, strong, small, li,
     }).then(function (res) {
       if (!res.ok || !res.body || !res.body.ok) throw new Error('未登录');
       setAuthUser(res.body.user, stored);
+      syncLocalCard();
       startApp();
     }).catch(function () {
       try { localStorage.removeItem(AUTH_TOKEN_KEY); localStorage.removeItem(AUTH_USER_KEY); } catch (e) { /* 忽略 */ }
@@ -6495,7 +6523,19 @@ h1, h2, h3, p, strong, small, li,
     });
   }
 
+  // 侧栏左下角账号卡片：单用户/多账号都显示当前用户名，不显示邮箱
+  function syncLocalCard() {
+    const card = document.getElementById('siuLocalCard');
+    if (!card) return;
+    const name = (authUser && authUser.name) || '本机';
+    const strong = card.querySelector('strong');
+    if (strong) strong.textContent = name;
+    const av = card.querySelector('.avatar');
+    if (av) av.textContent = name.slice(0, 1);
+  }
+
   window.siuSwitchAccount = function () {
+    if (singleUser) return; // 单用户本机模式：无登出/切换账号概念，直接忽略
     try { fetch(ENDPOINT + '/auth/logout', { method: 'POST' }).catch(function () {}); } catch (e) { /* 忽略 */ }
     try { localStorage.removeItem(AUTH_TOKEN_KEY); localStorage.removeItem(AUTH_USER_KEY); } catch (e) { /* 忽略 */ }
     authToken = '';
@@ -8624,6 +8664,7 @@ h1, h2, h3, p, strong, small, li,
       })
       .catch(function (err) {
         if (err && err.message === 'unauthorized') {
+          if (singleUser) return; // 单用户本机模式：不回登录页
           unauthorized = true;
           appStarted = false;
           try { localStorage.removeItem(AUTH_TOKEN_KEY); } catch (e) { /* 忽略 */ }

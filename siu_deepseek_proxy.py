@@ -214,6 +214,45 @@ def _public_user(account: dict) -> dict:
     }
 
 
+def _single_user_mode() -> bool:
+    """单用户模式：本机自用，启动即视为 owner 已登录（可 env 回退多账号）。
+
+    SIU_SINGLE_USER 默认 "1"；设为 0/false/off/no 即恢复原来的登录/注册/邀请码流程。
+    只旁路登录门，不删除任何 auth 代码、不改写 siu_auth.json。
+    """
+    raw = str(os.environ.get("SIU_SINGLE_USER", "1")).strip().lower()
+    return raw not in ("0", "false", "off", "no", "")
+
+
+def _owner_user() -> dict | None:
+    """解析本机 owner 账号：env SIU_OWNER_ID > 有状态文件的账号（最近写入） > 唯一账号。"""
+    with AUTH_LOCK:
+        auth = _auth_data()
+        accounts = [a for a in auth.get("accounts", []) if isinstance(a, dict) and a.get("id")]
+        want = str(os.environ.get("SIU_OWNER_ID") or "").strip()
+        picked = None
+        if want:
+            for account in accounts:
+                if str(account.get("id")) == want or _account_name(account) == want:
+                    picked = account
+                    break
+        if picked is None and accounts:
+            best = None
+            for account in accounts:
+                state_path = USER_STATE_DIR / ("siu_state_%s.json" % str(account.get("id")))
+                try:
+                    mtime = state_path.stat().st_mtime
+                except OSError:
+                    continue
+                if best is None or mtime > best[0]:
+                    best = (mtime, account)
+            if best is not None:
+                picked = best[1]
+        if picked is None and len(accounts) == 1:
+            picked = accounts[0]
+        return _public_user(picked) if picked else None
+
+
 def _session_user(headers) -> dict | None:
     token = str(headers.get("X-SIU-Token") or "").strip()
     if not token:
@@ -222,21 +261,22 @@ def _session_user(headers) -> dict | None:
         if match:
             token = urllib.parse.unquote(match.group(1).strip())
     if not token or len(token) > 200:
-        return None
+        # 单用户模式：无 token 也视为本机 owner 已登录（旁路，不写任何凭据）
+        return _owner_user() if _single_user_mode() else None
     with AUTH_LOCK:
         auth = _auth_data()
         session = auth.get("sessions", {}).get(token)
         if not isinstance(session, dict):
-            return None
+            return _owner_user() if _single_user_mode() else None
         if time.time() - float(session.get("created_at") or 0) > 30 * 24 * 3600:
             auth["sessions"].pop(token, None)
             _write_json(AUTH_PATH, auth)
-            return None
+            return _owner_user() if _single_user_mode() else None
         user_id = str(session.get("user_id") or "")
         for account in auth.get("accounts", []):
             if str(account.get("id") or "") == user_id:
                 return _public_user(account)
-    return None
+    return _owner_user() if _single_user_mode() else None
 
 
 def _session_token(headers) -> str:
@@ -3862,21 +3902,24 @@ class Handler(BaseHTTPRequestHandler):
                              "diary_remind": _saved_cfg.get("diary_remind")})
         elif path == "/auth/me":
             user = _session_user(self.headers)
+            single = _single_user_mode()
             if not user:
-                self._json(401, {"ok": False, "error": "请先登录"})
+                self._json(200, {"ok": True, "user": None, "single_user": single,
+                                 "account_count": 0})
             else:
                 with AUTH_LOCK:
                     auth = _auth_data()
-                self._json(200, {"ok": True, "user": user,
+                self._json(200, {"ok": True, "user": user, "single_user": single,
                                  "account_count": len(auth.get("accounts", []))})
         elif path == "/auth/accounts":
             user = _session_user(self.headers)
+            single = _single_user_mode()
             if not user:
-                self._json(401, {"ok": False, "error": "请先登录"})
+                self._json(200, {"ok": True, "accounts": [], "single_user": single})
             else:
                 with AUTH_LOCK:
                     accounts = [_public_user(a) for a in _auth_data().get("accounts", [])]
-                self._json(200, {"ok": True, "accounts": accounts})
+                self._json(200, {"ok": True, "accounts": accounts, "single_user": single})
         elif path == "/state":
             user = _session_user(self.headers)
             if not user:

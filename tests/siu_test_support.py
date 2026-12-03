@@ -43,10 +43,15 @@ def make_appdir() -> Path:
     return d
 
 
-def load_module(appdir: Path, port: int):
-    """在隔离目录里加载后端模块（不启动线程、不进入 main）。"""
+def load_module(appdir: Path, port: int, single_user: bool = False):
+    """在隔离目录里加载后端模块（不启动线程、不进入 main）。
+
+    默认按**多账号模式**加载（SIU_SINGLE_USER=0），这样 Phase 0 的鉴权用例仍然在
+    验证真正的登录门；需要验证单用户旁路时显式传 single_user=True。
+    """
     import os
     os.environ["SIU_PROXY_PORT"] = str(port)
+    os.environ["SIU_SINGLE_USER"] = "1" if single_user else "0"
     name = "siu_proxy_p0_%d" % port
     spec = importlib.util.spec_from_file_location(name, appdir / "siu_deepseek_proxy.py")
     mod = importlib.util.module_from_spec(spec)
