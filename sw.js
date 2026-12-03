@@ -5,7 +5,7 @@
  *  - 图标 cache-first；
  *  - install 预缓存 app shell，activate 清理旧版本缓存。
  */
-const SW_VERSION = 'siu-pwa-v1.0.1-u';
+const SW_VERSION = 'siu-pwa-v1.0.2-u';
 const SHELL_CACHE = SW_VERSION + '-shell';
 
 const SHELL_ASSETS = [
@@ -21,7 +21,9 @@ const SHELL_ASSETS = [
 const API_PREFIXES = [
   '/chat', '/state', '/config', '/push/', '/persona', '/fs',
   '/title', '/rain/', '/autostart', '/grab', '/schedule/',
-  '/health', '/pending'
+  '/health', '/pending',
+  // SIU 2.0 认知层：这些 GET 以前会被"其余静态资源"分支写进壳缓存，导致读到陈旧数据
+  '/memory/', '/profile/', '/proactive/', '/auth/', '/markers/'
 ];
 
 self.addEventListener('install', (event) => {
