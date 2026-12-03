@@ -125,6 +125,15 @@ ORG_PLAN = {"id": "", "items": [], "target": "", "created": 0.0}  # 已预览、
 DEDUPE_PLAN = {"id": "", "scan": {}, "created": 0.0}  # 已预览、待确认的查重批次
 
 
+_WEEKDAY_CN = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+
+
+def _today_cn(now=None) -> str:
+    """中文日期串。不用 strftime：Windows 非 UTF-8 locale 下格式化中文字面量会抛 UnicodeEncodeError。"""
+    now = now or datetime.now()
+    return "%d年%02d月%02d日 %s" % (now.year, now.month, now.day, _WEEKDAY_CN[now.weekday()])
+
+
 def _read_json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -581,7 +590,7 @@ def push_brief(board: str, state: dict, settings: dict, sensitive_texts=None) ->
         + "\n用户自述：" + str(state.get("youMd") or "")[:400]
     )
     sys_msg = ("你是 SIU，用户的个人 AI 伙伴，运行在他自己的电脑上。今天是 "
-               + datetime.now().strftime("%Y年%m月%d日 %A") + "。语气克制、温暖、简短，中文。")
+               + _today_cn() + "。语气克制、温暖、简短，中文。")
     return call_plain([{"role": "system", "content": sys_msg},
                         {"role": "user", "content": prompt}],
                        sensitive_texts=sensitive_texts).strip()
@@ -5759,7 +5768,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "没有有效消息"})
             return
 
-        system = SYSTEM_PROMPT.replace("{today}", datetime.now().strftime("%Y年%m月%d日 %A"))
+        system = SYSTEM_PROMPT.replace("{today}", _today_cn())
         thread = str(payload.get("thread_title") or "").strip()
         if thread:
             system += "\n\n当前对话标题：" + thread[:60]
