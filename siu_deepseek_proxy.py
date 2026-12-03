@@ -886,6 +886,40 @@ KEY_SOURCES = [
 ]
 
 # 首批只支持 OpenAI 兼容协议；自定义项由用户自己填 base_url 与 model
+def _merge_contents(a, b):
+    """合并两段 message content：纯文本直接拼接，多模态 parts 列表则相接。"""
+    if isinstance(a, str) and isinstance(b, str):
+        return (a + "\n\n" + b).strip()
+
+    def norm(x):
+        return x if isinstance(x, list) else [{"type": "text", "text": str(x)}]
+
+    return norm(a) + norm(b)
+
+
+def normalize_turns(history):
+    """把相邻同角色消息合并成一条。
+
+    DeepSeek / OpenAI 兼容层要求 user 与 assistant 交替出现，否则直接 400：
+    'an assistant message must follow a user message'。
+    主动提醒（日记提醒、每日推送）会以 user 身份落进历史，用户紧接着再发一句，
+    就会出现连续两条 user —— 这里统一归一化，顺带丢掉开头的 assistant 孤儿消息。
+    """
+    out = []
+    for m in history or []:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = m.get("content")
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] = _merge_contents(out[-1]["content"], content)
+            continue
+        out.append({"role": role, "content": content})
+    while out and out[0]["role"] != "user":
+        out.pop(0)
+    return out
+
+
 PROVIDERS = {
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com",
                  "model": "deepseek-flash", "vision": True,
@@ -5391,7 +5425,7 @@ class Handler(BaseHTTPRequestHandler):
             system += ("\n\n本对话已关闭联网搜索：基于已有知识回答，涉及时效性信息时说明可能过时，"
                        "不要假装搜索过，不编造来源。")
         tools = tools or None
-        convo = [{"role": "system", "content": system}] + history
+        convo = [{"role": "system", "content": system}] + normalize_turns(history)
 
         self.send_response(200)
         self._cors()

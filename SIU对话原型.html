@@ -4051,6 +4051,21 @@ h1, h2, h3, p, strong, small, li,
     }).join('');
   }
 
+  // 记忆参考 chip：必须定义在顶层作用域，/chat 渲染（约 8264 行）会直接调用
+  function memUsedChipHtml(list) {
+    if (!list || !list.length) return '';
+    const items = list.map(function (m) { return '<li>' + escapeHtml(m.content || '') + '</li>'; }).join('');
+    return '<div class="siu-mem-chip"><button class="siu-mem-chip-btn" type="button" data-pact="mem-chip-toggle">本次参考 ' + list.length + ' 条记忆</button>' +
+      '<div class="siu-mem-chip-list" hidden><ul>' + items + '</ul></div></div>';
+  }
+
+  document.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-pact="mem-chip-toggle"]');
+    if (!b) return;
+    const box = b.parentElement ? b.parentElement.querySelector('.siu-mem-chip-list') : null;
+    if (box) box.hidden = !box.hidden;
+  });
+
   function addMemory(text, section) {
     if (memories.some(function (m) { return m.text === text; })) return;
     memories.push({ id: 'm' + Date.now(), text: text, section: section || '偏好', ts: Date.now() });
@@ -9274,13 +9289,7 @@ h1, h2, h3, p, strong, small, li,
       _pApiPost('/proactive/settings', body).then(function () { toast('设置已保存'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '保存失败'); });
     }
 
-    /* ---------- 记忆参考 chip（SSE memory_used） ---------- */
-    function memUsedChipHtml(list) {
-      if (!list || !list.length) return '';
-      const items = list.map(function (m) { return '<li>' + _pEsc(m.content || '') + '</li>'; }).join('');
-      return '<div class="siu-mem-chip"><button class="siu-mem-chip-btn" type="button" data-pact="mem-chip-toggle">本次参考 ' + list.length + ' 条记忆</button>' +
-        '<div class="siu-mem-chip-list" hidden><ul>' + items + '</ul></div></div>';
-    }
+    /* ---------- 记忆参考 chip（SSE memory_used）：定义已上移到顶层作用域 ---------- */
 
     /* ---------- 统一事件委托 ---------- */
     document.addEventListener('click', function (e) {
