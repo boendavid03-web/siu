@@ -123,3 +123,25 @@ cd %USERPROFILE%\Desktop\SIU-lines\ui-prototype
 & python -m unittest tests.test_phase0_security -v
 & python -m unittest tests.test_memory_engine tests.test_memory_migration tests.test_memory_api -v
 ```
+
+---
+
+## 2.1 后端测试结果（2026-12-04）
+
+命令（后端 worktree，Python 3.10）：
+
+```
+python -m unittest discover -s tests -p "test_*.py"
+Ran 119 tests — OK
+```
+
+| 层级 | 覆盖 | 结果 |
+|---|---|---|
+| 单元（store） | 记忆权限位/重启持久化/删除不复活/导出导入；画像 tombstone/抑制/换实例；主动提问政策/永久静音/解除；隐私策略默认值与临时授权；builder 的 memory_types 语义与画像旁路 | 通过 |
+| HTTP 集成 | `/memory/usage`、`/profile/deny`、`/profile/suppress`、`/profile/suppressed`、`/proactive/unmute`、`/privacy/settings`、`/export|import/bundle`、`/context/preview` | 通过 |
+| 契约 | `docs/api_contract_2_1.json` 与源码路由一致（implemented 必须存在，planned 不得存在） | 通过 |
+| 出站捕获（假模型） | 真实 `/chat` → mock 记录请求体：正常参与出现；禁用后 3 轮不含；重启后仍不含；恢复后出现；删除后恢复权限不复活；`memory_types=[]`、`use_memory=false`、`allow_memory=false` 三路全关 | 12/12 通过 |
+
+新增测试文件：`test_memory_usage.py`、`test_profile_deny.py`、`test_proactive_policy.py`、`test_privacy_settings.py`、`test_privacy_gateway.py`、`test_context_core.py`、`test_backup_bundle.py`、`test_api_contract.py`。
+
+**未覆盖 / 未验证**：真实模型质量（假模型只证明"发了什么"，不证明"理解得对"）；GitHub Actions 未在远端实跑；浏览器 DOM 断言由前端分支负责；真实 8787 实例仍是 2.0 进程，未重启验证。

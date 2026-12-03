@@ -1,5 +1,22 @@
 # SIU 2.0 内部接口契约（并行开发用）
 
+> **2.1 提示（2026-12-04）**：本文件保留 2.0 语义。2.1 的真实接口以
+> [`docs/api_contract_2_1.json`](api_contract_2_1.json) 为准，并由
+> `tests/test_api_contract.py` 校验与源码一致。2.1 主要变化：
+>
+> - `POST /memory/usage {memory_id, enabled}`：模型使用权限，独立于 `status`；
+>   `/memory/delete|restore` 只表达生命周期。
+> - `POST /profile/deny`、`POST /profile/suppress`、`GET /profile/suppressed`；
+>   `/profile/snapshot` 增加 `denied / denials / suppressed`。
+> - `POST /proactive/unmute`；`/proactive/mute` 支持 `permanent:true`；
+>   `/proactive/queue` 增加 `pending_all / blocked_pending / counts / policy`。
+> - `GET|POST /privacy/settings`；`/health` 增加 `runtime`。
+> - `GET /export/bundle`、`POST /import/bundle`。
+> - `/chat` 的 `memory_types` 三态语义（缺失/空/非法），SSE `context_used`
+>   增加 `items` 与 `dropped` 计数（保留 `memory_used` 兼容）。
+> - 旧文档里的 `/memory/create`、`/privacy/policy`、`/proactive/queue.pending`
+>   **不存在**；对应正式接口见 JSON 契约的 `planned` 说明。
+
 > 本文件是三个并行开发单元之间的唯一契约。任何一方不得修改其他方拥有的文件。
 > 文件所有权（硬约束）：
 > - `siu_deepseek_proxy.py`、`SIU对话原型.html`、`.gitignore`、`docs/SIU_2_ROADMAP.md` 等汇总文档 —— 主线程所有

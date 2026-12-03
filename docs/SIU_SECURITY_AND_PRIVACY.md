@@ -198,3 +198,19 @@
 | 附件 / 网页注入的真实爆面 | 隔离包裹已存在；对抗性文档能否绕过模型侧约束，未做红队测试 | 【未验证】 |
 | 跨账号并发写 | 隔离规则有测试骨架；多进程 / 多端并发运行期行为未压测 | 【未验证】 |
 | 2.0 出站勾选 / 脱敏 | 设计挂载点已定（敏感级别字段）；界面与规则未实现 | 【计划】 |
+
+---
+
+## 8. 2.1 更新：策略从"前端语义"变成后端强制
+
+| 项 | 实现 | 证据 |
+|---|---|---|
+| 记忆删除 vs 禁止使用 | `status=deleted` 与 `usage_enabled=0` 两个独立列；`/memory/usage` 只改后者 | 【实测】`test_memory_usage.py` 6 例 + mock 出站捕获 |
+| "禁止参与"不被派生路径绕过 | 记忆检索默认剔除；`_project_memories_to_profile` 跳过禁用记忆；builder 再按 `participating_memory_ids` 剔除派生画像与时间线 | 【实测】`test_context_core.py::test_profile_derived_from_disabled_memory_not_injected` |
+| 画像否认持久化 | `profile_denials` tombstone（`user_id+dimension+key` 唯一）；投影与 `upsert(inferred|memory)` 均尊重 | 【实测】`test_profile_deny.py`（含重启、换 store 实例） |
+| 隐私策略权威 | `privacy_settings` 表；`/privacy/settings` 读写；默认远程只放行 `normal` | 【实测】`test_privacy_settings.py`、`test_privacy_gateway.py` |
+| 出站统一闸门 | 对话 / 标题 / 推送摘要 / 工具结果都按策略 `scrub_sensitive`；system 段同样遮盖 | 【实测】出站请求体断言（远程场景用 `/context/preview` 零额度验证） |
+| 模型运行位置 | `/health.runtime.scope` 只声明 base_url 是否回环，并写明"回环可能是本机转发到远程"；无法判断用 unknown | 【实测】`/health` |
+| 备份完整性 | `/export/bundle`、`/import/bundle` 含权限位、否认、抑制、静音、隐私策略；幂等 | 【实测】`test_backup_bundle.py` |
+| 旧数据迁移 | **不做自动迁移**：2.0 时期"禁止参与"曾用软删除实现，无法区分用户真实删除；只允许有明确来源证据时手工迁移 | 【现状】有意不实现 |
+| 仍未解决 | Prompt Injection 无法靠标签根除；附件"读取"与"发往远程模型"仍是两个权限，需继续收紧；token 明文落盘未改 | 【未验证】 |

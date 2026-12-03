@@ -133,3 +133,57 @@ sequenceDiagram
 - 【未验证】timeline 块的收益：近 7 天变更条数少时信息量低，可能长期看是噪声，需要真实使用 1–2 周后决定是否默认关闭。
 - 【已知取舍】`interest` 块沿用 payload 传入的兴趣档案，未迁移到画像库；两套结构的合并在 2.2 处理。
 - 【已知取舍】profile 的 `confirmed` 只影响排序与文案，不阻止未确认条目进入上下文（用户可在面板删除）。
+
+---
+
+## 9. 2.1 增量（已接线，有测试）
+
+### 9.1 memory_types 三态语义
+
+| 请求 | 语义 |
+|---|---|
+| 字段缺失 / `null` | 不限制（按服务端白名单） |
+| `[]` | 一类都不检索（**不能**回退成全类型） |
+| `["preference"]` | 只检索这些类型 |
+| `["bogus"]` | 非法值忽略；若没有合法项 → 零类型 |
+
+服务端 `privacy.allowed_memory_types` 与请求取交集，只能进一步收窄，不能扩权。
+
+### 9.2 记忆使用权限与派生旁路
+
+`usage_enabled=0` 的记忆：
+- `store.search()` 默认不返回；
+- `_project_memories_to_profile()` 不投影；
+- builder 再用 `participating_memory_ids` 做第二道闸：源记忆全部不可用时，
+  由它派生的画像条目与对应时间线变更一并丢弃（`dropped.reason=memory_disabled`）。
+
+### 9.3 context_used 结构（2.1）
+
+```json
+{
+  "local_model": true,
+  "budget": 3000,
+  "tokens": {"system": 742, "memories": 96, "profile": 120,
+             "schedule": 0, "timeline": 0, "interest": 0, "task": 0,
+             "total": 216, "grand_total": 958},
+  "items": [
+    {"id": "m_...", "type": "memory", "label": "用户偏好……",
+     "reason": "按相关度与重要度检索命中", "source": "sqlite", "confirmed": true}
+  ],
+  "dropped": {"privacy": 1, "budget": 2, "disabled": 1, "type": 0},
+  "dropped_items": [{"kind": "memory", "id": "m_...", "reason": "usage_disabled"}],
+  "blocked": [{"kind": "memory", "id": "m_...", "reason": "remote_sensitive_memory"}],
+  "memory": [], "profile": [], "task": [], "timeline": []
+}
+```
+
+- `items` 是权威来源，只包含**真正进了 system** 的块（预算裁剪后）；
+- `memory/profile/task/timeline` 分组数组仅为旧前端兼容，值完全相同；
+- `dropped` 是计数（可解释），`dropped_items` 是明细；
+- `tokens.grand_total = total + system`，由 `/chat` 在拼完静态 system 后补。
+
+### 9.4 仍然受限
+
+- `schedule` / `interest` 仍由前端在请求体提供，后端只做预算与拼接，不做来源校验；
+- `timeline` 默认开启，是否默认关闭留给 2.2 决定；
+- 任务类只识别 `memory_type=task`，没有独立任务库。

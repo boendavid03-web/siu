@@ -85,3 +85,20 @@ git revert 1f6be12
 # 用户数据：用 _data_backups\20261203_pre_siu2\ 覆盖回原位置
 # 记忆库：删除 user_memory\<user_id>\memory.db（不影响旧 JSON 数据）
 ```
+
+---
+
+## 2026-12-04 · 2.1 Personal Context Core
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| A 记忆权限 | usage_enabled 与 status 分离；`/memory/usage`；检索/投影/派生过滤 | 已实现 · 实测 |
+| B 画像否认 | `profile_denials` + `profile_suppressions`；`/profile/deny|suppress|suppressed` | 已实现 · 实测 |
+| C 主动提问 | 单一 `policy_status`；queue 可见性；永久静音/解除 | 已实现 · 实测 |
+| D 上下文 | memory_types 三态；context_used items/dropped；派生旁路 | 已实现 · 实测 |
+| E 隐私 | 后端持久化策略；`/health.runtime`；出站统一遮盖 | 已实现 · 实测（远程场景用 preview 验证） |
+| F 契约 | `api_contract_2_1.json` + 契约测试；旧文档冲突修正 | 已实现 · 实测 |
+| G 端到端 | 后端 store/HTTP/出站捕获 119 项；浏览器 E2E 由前端分支负责 | 部分（浏览器断言未在本分支跑） |
+| H 发布 | 分支提交、隐私扫描、推送、合并 | 进行中 |
+
+遗留：真实 8787 实例仍是 2.0 进程；迁移到 `usage_enabled` 需要用户重启后由启动迁移补列（只补列，不改数据）；旧"软删除即禁止参与"的记录不自动迁移。

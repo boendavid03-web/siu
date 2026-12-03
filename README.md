@@ -22,14 +22,36 @@
 
 ---
 
+## 2.1 新增：用户控制权不再只是界面状态
+
+| 你在界面做的操作 | 后端真实变化 |
+|---|---|
+| 禁止某条记忆参与对话 | `POST /memory/usage {enabled:false}` → 记忆仍 active、仍可查看，但检索/画像派生/出站请求都不再使用 |
+| 恢复参与 | 同接口 `enabled:true`；不改 ID、创建时间，也不会把已删除记忆复活 |
+| 否认一条画像 | `POST /profile/deny` → 写 `(dimension, key)` tombstone；重启、清缓存、换设备都不复活 |
+| 禁止某类推断 | `POST /profile/suppress` → 该维度的自动推测停止，用户手填的保留 |
+| 暂停/静音提问 | `/proactive/queue.pending` 与 `/proactive/next` 用同一套 `policy_status`，不会一个拦一个放 |
+| 调隐私策略 | `POST /privacy/settings` 写 SQLite；`/health.runtime` 暴露 local/remote/unknown 与策略档位 |
+
+机器可读接口契约见 [`docs/api_contract_2_1.json`](docs/api_contract_2_1.json)（契约测试会校验它和源码一致）。
+
+测试（不碰真实实例，随机端口 + 临时目录 + 假模型）：
+
+```bash
+python -m unittest discover -s tests -p "test_*.py"
+```
+
+---
+
 ## 核心能力
 
 | 能力 | 现状 | 说明 |
 |---|---|---|
 | 对话与多模型 | ✅ | OpenAI 兼容协议，可切 DeepSeek / 任意兼容端点 / 本地 Ollama |
-| 长期记忆 | ✅ | 七类记忆、FTS5 中文检索、supersede 链、软删恢复、导出导入 |
-| 用户画像 | ✅ | 12 维度，带来源/置信度/更新时间，「AI 眼中的我」可纠正 |
-| 主动提问 | ✅ | 从画像空白生成候选问题，带 why 与预期更新，回答即落库 |
+| 长期记忆 | ✅ | 七类记忆、FTS5 中文检索、supersede 链、软删恢复、导出导入；**2.1 起"删除"与"禁止 AI 使用"分离** |
+| 用户画像 | ✅ | 12 维度，带来源/置信度/更新时间；2.1 起否认与"禁止该类推断"由后端 tombstone 持久化 |
+| 主动提问 | ✅ | 候选问题带 why 与预期更新；2.1 起 queue/next/通知共用同一策略，支持永久静音与解除 |
+| 隐私策略 | ✅ | 2.1 起后端持久化 allow_memory / 类型白名单 / 本地与远程敏感级别，清缓存不丢 |
 | 人格交互 | ✅ | 16 型 MBTI + 5 个可配置维度，多人格同答（单次生成分段） |
 | 课表与课程 | ✅ | 教务导入（中山大学一键 / 任意学校可见浏览器登录 / 截图 / ICS） |
 | 课程文件整理 | ✅ | 按课程归档 + 判重 + 回收站 + 撤销，这是目前唯一真正动磁盘的闭环 |
