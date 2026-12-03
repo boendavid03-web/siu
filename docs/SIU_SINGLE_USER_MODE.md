@@ -22,7 +22,7 @@
 ```powershell
 # 临时回到多账号模式（当前终端会话）
 $env:SIU_SINGLE_USER = "0"
-& C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe siu_deepseek_proxy.py
+& python siu_deepseek_proxy.py
 ```
 
 > 桌面版（`SIU桌面版.pyw`）同样读这个环境变量；用系统环境变量设置即可长期生效。

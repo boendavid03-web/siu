@@ -7,7 +7,7 @@
 | 项 | 值 |
 |---|---|
 | 机器 | Windows，本机 full-access |
-| 解释器 | `C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe`（Python 3.10.0） |
+| 解释器 | `python`（Python 3.10.0） |
 | SQLite | 3.35.5，FTS5 实测可用 |
 | pytest | **未安装**（`No module named pytest`），全部用 `unittest`；测试类同时兼容 pytest 发现规则 |
 | 隔离方式 | 每个测试把后端复制到 `tempfile.mkdtemp()`，随机端口起真实 HTTP 服务；不触碰 8787 与真实用户数据 |
@@ -117,9 +117,9 @@ OK
 ## 6. 复现命令
 
 ```powershell
-cd C:\Users\DBY\Desktop\SIU-lines\ui-prototype
-& C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe -m unittest discover -s tests -p "test_*.py" -v
+cd %USERPROFILE%\Desktop\SIU-lines\ui-prototype
+& python -m unittest discover -s tests -p "test_*.py" -v
 # 单独跑：
-& C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe -m unittest tests.test_phase0_security -v
-& C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe -m unittest tests.test_memory_engine tests.test_memory_migration tests.test_memory_api -v
+& python -m unittest tests.test_phase0_security -v
+& python -m unittest tests.test_memory_engine tests.test_memory_migration tests.test_memory_api -v
 ```

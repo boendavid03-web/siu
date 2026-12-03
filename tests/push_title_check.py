@@ -38,7 +38,7 @@ import urllib.request
 from pathlib import Path
 
 # ---------------------------------------------------------------- 路径常量
-PROJ = Path(r"C:\Users\DBY\Desktop\SIU-lines\ui-prototype")
+PROJ = Path(r"%USERPROFILE%\Desktop\SIU-lines\ui-prototype")
 PROXY = PROJ / "siu_deepseek_proxy.py"
 SETTINGS = PROJ / "settings.json"
 QUEUE = PROJ / "pushes_queue.json"

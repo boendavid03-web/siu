@@ -3,7 +3,7 @@
 
 运行（项目根目录）::
 
-    C:\\Users\\DBY\\AppData\\Local\\Programs\\Python\\Python310\\python.exe \
+    python \
         -m unittest tests.test_profile_model -v
 """
 

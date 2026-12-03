@@ -9,8 +9,8 @@
 
 ## 0. 运行环境
 
-- Python 解释器（唯一）：`C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe`（3.10，sqlite 3.35.5，FTS5 可用）
-- 代码根：`C:\Users\DBY\Desktop\SIU-lines\ui-prototype\`
+- Python 解释器（唯一）：`python`（3.10，sqlite 3.35.5，FTS5 可用）
+- 代码根：`%USERPROFILE%\Desktop\SIU-lines\ui-prototype\`
 - 真实实例 8787 正在运行：**禁止停止、重启、替换、向其写入任何数据**
 - 隔离测试只用临时目录（`tempfile.mkdtemp()`）或 `_ppt_demo\` 副本；不得读写 `siu_state.json`、`user_states\`、`siu_auth.json`、`siu_invites.json`、`settings.json`、`pushes_queue.json`
 

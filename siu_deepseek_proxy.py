@@ -882,7 +882,7 @@ def execute_file_tool(name: str, args: dict) -> str:
 # 密钥来源（按优先级）：环境变量 > 本目录 settings.json > 本机既有配置
 KEY_SOURCES = [
     Path(__file__).resolve().parent / "settings.json",
-    Path(r"C:\Users\DBY\Desktop\SIU-lines\lineA-independent\data\settings.json"),
+    Path(os.path.expandvars(r"%USERPROFILE%\Desktop\SIU-lines\lineA-independent\data\settings.json")),
 ]
 
 # 首批只支持 OpenAI 兼容协议；自定义项由用户自己填 base_url 与 model

@@ -12,7 +12,7 @@
   U7 旧文案：线上 HTML 不含「后续版本 / 后续上线 / 到点推送」
 
 用法：
-  C:\\Users\\DBY\\AppData\\Local\\Programs\\Python\\Python310\\python.exe tests\\ui_title_sort_check.py
+  python tests\\ui_title_sort_check.py
   退出码：0 全部 PASS；1 存在 FAIL；2 环境前置缺失
 说明：
   - 不启停代理、不写 settings.json / pushes_queue.json；mock 条目只在页面内存里构造。
@@ -32,7 +32,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--no-sandbox --disable-gpu --disable-gpu-compositing --disable-software-rasterizer"
 
 BASE = "http://127.0.0.1:8787"
-PROJ = Path(r"C:\Users\DBY\Desktop\SIU-lines\ui-prototype")
+PROJ = Path(r"%USERPROFILE%\Desktop\SIU-lines\ui-prototype")
 HTML = PROJ / "SIU对话原型.html"
 
 RESULTS = []

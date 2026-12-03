@@ -2,7 +2,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $log = Join-Path $root 'watchdog.log'
-$python = 'C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe'
+$python = 'python'
 $proxyScript = 'siu_deepseek_proxy.py'
 $port = 8787
 $pause = Join-Path $root 'siu_background.off'

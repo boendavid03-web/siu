@@ -21,8 +21,8 @@ Phase 0 已完成并有自动化测试证据；Phase 1（本地长期记忆）�
 
 | 项 | 值 |
 |---|---|
-| 代码根 | `C:\Users\DBY\Desktop\SIU-lines\ui-prototype` |
-| 解释器 | `C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe`（3.10.0 / sqlite 3.35.5 / FTS5 可用） |
+| 代码根 | `%USERPROFILE%\Desktop\SIU-lines\ui-prototype` |
+| 解释器 | `python`（3.10.0 / sqlite 3.35.5 / FTS5 可用） |
 | 真实实例 | 8787 全程未停止、未写入（只在副本与 8801/随机端口上测试） |
 | Git | 分支 `develop`；基线 `e0fcdf6`；Phase 0 `966c0f6`；Phase 1–3 `1f6be12` 及后续 |
 | 用户数据备份 | `_data_backups/20261203_pre_siu2/`（13 个文件，哈希一致） |
@@ -77,7 +77,7 @@ Phase 0 已完成并有自动化测试证据；Phase 1（本地长期记忆）�
 ## 6. 回滚
 
 ```powershell
-cd C:\Users\DBY\Desktop\SIU-lines\ui-prototype
+cd %USERPROFILE%\Desktop\SIU-lines\ui-prototype
 git log --oneline            # 找到目标提交
 git reset --hard 966c0f6     # 回到 Phase 0 完成态
 # 或只回滚本轮认知层：

@@ -28,7 +28,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-PROJ = Path(r"C:\Users\DBY\Desktop\SIU-lines\ui-prototype")
+PROJ = Path(r"%USERPROFILE%\Desktop\SIU-lines\ui-prototype")
 BASE = "http://127.0.0.1:8787"
 JSON_OUT = PROJ / "tests" / "persona_eval_result.json"
 MD_OUT = PROJ / "docs" / "persona-v2-eval.md"

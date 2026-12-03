@@ -33,16 +33,16 @@ import urllib.request
 from pathlib import Path
 
 # ---------------------------------------------------------------- 路径常量
-PROJ = Path(r"C:\Users\DBY\Desktop\SIU-lines\ui-prototype")
+PROJ = Path(r"%USERPROFILE%\Desktop\SIU-lines\ui-prototype")
 PROXY = PROJ / "siu_deepseek_proxy.py"
 PYW = PROJ / "SIU桌面版.pyw"
 HTML = PROJ / "SIU对话原型.html"
 CFG = PROJ / "siu_organize.json"
 LOG = PROJ / "siu_organize_log.jsonl"
 VBS = PROJ / "启动SIU桌面版.vbs"
-DESKTOP_LNK = Path(r"C:\Users\DBY\Desktop\SIU 桌面版.lnk")
+DESKTOP_LNK = Path(r"%USERPROFILE%\Desktop\SIU 桌面版.lnk")
 BASE = "http://127.0.0.1:8787"
-REAL_ROOT = Path(r"C:\Users\DBY\Desktop\大三上")
+REAL_ROOT = Path(r"%USERPROFILE%\Desktop\大三上")
 
 # ---------------------------------------------------------------- 结果收集
 RESULTS = []

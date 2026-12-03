@@ -109,3 +109,9 @@ cookies*.json
 *.key
 secrets*.json
 !secrets*.example.json
+
+# ---- 内部归档文档（不外发）----
+docs/archive/
+
+# ---- 计划任务导出（含本机绝对路径，不外发）----
+siu_guard_task.xml

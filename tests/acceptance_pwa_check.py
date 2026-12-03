@@ -7,7 +7,7 @@
 退出码：0=无 FAIL；1=存在 FAIL（BLOCKED 不计入 FAIL）。
 
 用法（建议用带 cryptography/Pillow 的 Python 3.10）：
-  C:\\Users\\DBY\\AppData\\Local\\Programs\\Python\\Python310\\python.exe tests/acceptance_pwa_check.py
+  python tests/acceptance_pwa_check.py
 """
 import difflib
 import json
@@ -311,7 +311,7 @@ def check_local_regression():
     except Exception:  # noqa: BLE001
         fs = None
     fs_ok = bool(fs and fs.get("enabled") is True and fs.get("interval_min") == 15
-                 and fs.get("target_root") == r"C:\Users\DBY\Desktop\大三上")
+                 and fs.get("target_root") == r"%USERPROFILE%\Desktop\大三上")
     record("P7-fs", "文件整理 enabled、interval_min=15、target_root=大三上",
            f"enabled={fs and fs.get('enabled')} interval={fs and fs.get('interval_min')} "
            f"target={fs and fs.get('target_root')}", "", "PASS" if fs_ok else "FAIL")
