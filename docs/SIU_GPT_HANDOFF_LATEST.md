@@ -2,7 +2,10 @@
 
 - 更新时间：2026-12-04
 - 当前分支：`feature/siu-2.2-active-understanding`
-- 2.2 功能提交：`21efe025a545e0f7f6900ff37091e7d1fd64233d`
+- 2.2 本地功能提交：`21efe025a545e0f7f6900ff37091e7d1fd64233d`（文档提交 `efca92c`）
+- 2.2 远端提交：`4b66ddf599fcbb2c35f3930f2d2810ae5e43a667`（内容与本地最终树一致）
+- 远端 CI：run 47172049333，**success**
+- 合并状态：已合并 `develop` / `main`，以远端分支 HEAD 为准
 - 基线：`4980bdfc9557debf7fb8c82b1a3cb478869cb7ee`（2.1.1）
 - 真实 8787 实例：**未停、未写、未迁移**
 
@@ -31,8 +34,8 @@ SIU_CHROME=/path/to/chromium python tests/e2e/e2e_2_1.py
 
 ## 尚未完成 / 下一步
 
-- 远端 CI 尚未触发；推送分支后核对 GitHub Actions。
-- 未合并 `develop`/`main`。
+- 远端 CI 已触发并通过；后续文档提交需再核对一次 Actions。
+- 已合并 `develop`/`main`；后续改动继续走分支，不 force push。
 - 真实模型小规模语义评测需用户授权与预算；当前只有脚本模型合成评测。
 - 真实实例升级需按 `docs/SIU_2_1_1_UPGRADE_PLAN.md` 做 WAL 一致性备份（SQLite Backup API）、`/export/bundle` 覆盖核对、隔离演练；未获确认前不得停/换实例。
 - P2 未做：普通对话内主动提问、桌面主动通知、更复杂时机判断。
