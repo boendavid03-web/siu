@@ -1,0 +1,21 @@
+{
+  "ready": true,
+  "ts": "2026-11-27T09:12:35+08:00",
+  "files_changed": [
+    "siu_deepseek_proxy.py",
+    "tests/push_title_check.py",
+    "docs/siu-daily-push.md",
+    "docs/push-ready.json",
+    "backup_siu_deepseek_proxy_before_push_20261127.py",
+    "backup_siu_deepseek_proxy_before_config_echo_20261127.py",
+    "backup_siu_deepseek_proxy_before_copyfix_20261127.py",
+    "backup_settings_before_push_20261127.json",
+    "backup_pushes_queue_before_push_20261127.json"
+  ],
+  "endpoints": ["/title", "/push/queue", "/push/ack", "/config"],
+  "config_echo": true,
+  "settings_restored": true,
+  "work_enabled": false,
+  "proxy_pid": 48508,
+  "health_ok": true
+}

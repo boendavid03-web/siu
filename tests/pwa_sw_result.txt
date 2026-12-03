@@ -1,0 +1,10 @@
+[PASS] sw-count | getRegistrations() 数量为 1 | regCount=1
+[PASS] sw-active | SW active 存在 | active=True
+[PASS] sw-scope | SW scope 路径为 '/' | scope=http://127.0.0.1:8787/ path=/
+[PASS] sw-api-not-cached | API 响应未被写入 SW 缓存 | leak=[]
+[PASS] sw-shell-cached | app shell（首页/图标/manifest）已入缓存 | shell=3
+[PASS] sw-controller-reload | reload 后页面被 SW 控制（controller=true） | controller=True
+
+===== 汇总 =====
+总检查 6 项，FAIL/BLOCKED 0 项
+ALL PASS

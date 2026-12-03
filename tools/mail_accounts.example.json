@@ -1,0 +1,44 @@
+{
+  "accounts": [
+    {
+      "name": "163",
+      "host": "imap.163.com",
+      "port": 993,
+      "username": "你的账号@163.com",
+      "password_env": "SIU_MAIL_163_CODE",
+      "mailbox": "INBOX",
+      "enabled": true,
+      "vip": ["导师", "教务处", "学院", "招聘", "admissions", "professor"]
+    },
+    {
+      "name": "QQ",
+      "host": "imap.qq.com",
+      "port": 993,
+      "username": "你的账号@qq.com",
+      "password_env": "SIU_MAIL_QQ_CODE",
+      "mailbox": "INBOX",
+      "enabled": true,
+      "vip": ["导师", "教务处", "学院", "招聘", "admissions", "professor"]
+    },
+    {
+      "name": "Gmail",
+      "host": "imap.gmail.com",
+      "port": 993,
+      "username": "你的账号@gmail.com",
+      "password_env": "SIU_MAIL_GMAIL_CODE",
+      "mailbox": "INBOX",
+      "enabled": true,
+      "vip": ["professor", "advisor", "admissions", "interview", "offer"]
+    },
+    {
+      "name": "学校邮箱",
+      "host": "请填学校 IMAP 服务器",
+      "port": 993,
+      "username": "你的学校邮箱",
+      "password_env": "SIU_MAIL_SCHOOL_CODE",
+      "mailbox": "INBOX",
+      "enabled": false,
+      "vip": ["导师", "教务处", "学院", "辅导员", "图书馆"]
+    }
+  ]
+}

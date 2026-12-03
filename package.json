@@ -1,0 +1,19 @@
+{
+  "private": true,
+  "name": "siu-mobile",
+  "version": "0.1.0",
+  "description": "SIU Android client shell (Capacitor) that remotely loads the Tailscale HTTPS-hosted SIU UI",
+  "scripts": {
+    "cap:sync": "cap sync android",
+    "cap:open": "cap open android",
+    "android:build": "cd android && gradlew.bat assembleDebug --no-daemon"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/core": "7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.11",
+    "typescript": "^5.9.3"
+  }
+}

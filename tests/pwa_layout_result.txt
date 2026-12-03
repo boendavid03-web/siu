@@ -1,0 +1,28 @@
+
+===== 视口 390x844 dpr=1 =====
+[PASS] 390x844-no-h-overflow | 整页无横向溢出 | scrollWidth=390 innerWidth=390 bodyScrollWidth=390
+[PASS] 390x844-composer-above-tabbar | composer 内部输入行底部不压 tabbar | inner.bottom=782 tabbar.top=788.33
+[PASS] 390x844-textarea-above-tabbar-after-focus | 聚焦后输入框不被 tabbar 遮挡 | textarea.bottom=672.38 tabbar.top=788.33
+[PASS] 390x844-textarea-height | 输入框可见高度 >= 36px | textarea.height=55.19
+[INFO] 390x844-tabbar-height | tabbar 高度与底部 padding | height=55.67 paddingBottom=4px
+[INFO] 390x844-composer-padding | composer-wrap 底部 padding（含 safe-area） | paddingBottom=62px
+[PASS] 390x844-work-no-h-overflow | Work 页无横向溢出 | scrollWidth=390 innerWidth=390
+[PASS] 390x844-work-last-visible | Work 页滚到底最后一块可见内容不被 tabbar 遮住 | lastVisBottom=725.56 tabbar.top=788.33 tag=DIV class=siu-mod-pane
+[PASS] 390x844-life-no-h-overflow | Life 页无横向溢出 | scrollWidth=390 innerWidth=390
+[PASS] 390x844-life-last-visible | Life 页滚到底最后一块可见内容不被 tabbar 遮住 | lastVisBottom=718.56 tabbar.top=788.33 tag=DIV class=siu-mod-pane
+
+===== 视口 360x640 dpr=1 =====
+[PASS] 360x640-no-h-overflow | 整页无横向溢出 | scrollWidth=360 innerWidth=360 bodyScrollWidth=360
+[PASS] 360x640-composer-above-tabbar | composer 内部输入行底部不压 tabbar | inner.bottom=578 tabbar.top=584.33
+[PASS] 360x640-textarea-above-tabbar-after-focus | 聚焦后输入框不被 tabbar 遮挡 | textarea.bottom=453.53 tabbar.top=584.33
+[PASS] 360x640-textarea-height | 输入框可见高度 >= 36px | textarea.height=55.19
+[INFO] 360x640-tabbar-height | tabbar 高度与底部 padding | height=55.67 paddingBottom=4px
+[INFO] 360x640-composer-padding | composer-wrap 底部 padding（含 safe-area） | paddingBottom=62px
+[PASS] 360x640-work-no-h-overflow | Work 页无横向溢出 | scrollWidth=360 innerWidth=360
+[PASS] 360x640-work-last-visible | Work 页滚到底最后一块可见内容不被 tabbar 遮住 | lastVisBottom=521.88 tabbar.top=584.33 tag=DIV class=siu-mod-pane
+[PASS] 360x640-life-no-h-overflow | Life 页无横向溢出 | scrollWidth=360 innerWidth=360
+[PASS] 360x640-life-last-visible | Life 页滚到底最后一块可见内容不被 tabbar 遮住 | lastVisBottom=521.66 tabbar.top=584.33 tag=DIV class=siu-mod-pane
+
+===== 汇总 =====
+总检查 20 项，FAIL/BLOCKED 0 项
+ALL PASS

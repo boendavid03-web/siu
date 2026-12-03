@@ -1,0 +1,24 @@
+{
+  "pushes": {
+    "work": {
+      "enabled": false,
+      "tid": "",
+      "time": "08:30",
+      "tags": [],
+      "last": ""
+    },
+    "life": {
+      "enabled": true,
+      "tid": "",
+      "time": "21:30",
+      "tags": [],
+      "last": ""
+    }
+  },
+  "diary_remind": {
+    "enabled": true,
+    "time": "21:30",
+    "tid": "today",
+    "last": ""
+  }
+}

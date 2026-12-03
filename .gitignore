@@ -1,0 +1,90 @@
+# ============================================================
+# SIU .gitignore —— 只提交代码与脱敏模板，绝不提交用户数据/凭据
+# ============================================================
+
+# ---- 用户数据（状态 / 账号 / 邀请码 / 设置 / 推送 / 整理记录）----
+siu_state.json
+siu_state_*.json
+siu_auth.json
+siu_invites.json
+siu_persona.json
+siu_rain.json
+siu_file_access.json
+siu_organize.json
+siu_organize_last.json
+siu_organize_seen.json
+siu_organize_log.jsonl
+siu_push_seen.json
+siu_tray.alive
+settings.json
+pushes_queue.json
+*.tmp-*
+*.tmp
+
+# ---- 用户数据目录 ----
+user_states/
+avatars/
+backup_before_*/
+backup_*/
+_ppt_demo/
+tests/qa_evidence/
+tests/qa_evidence_pwa/
+
+# ---- 记忆数据库（Phase 1 新增，用户个人数据）----
+siu_memory.db
+siu_memory.db-*
+*.sqlite
+*.sqlite3
+memory_export_*.json
+
+# ---- 日志 ----
+*.log
+*.jsonl
+watchdog_daemon.pid
+
+# ---- 邀请码清单（等同于凭据）----
+docs/邀请码*.txt
+*邀请码*
+
+# ---- 凭据 / 密钥 / Cookie ----
+.env
+.env.*
+*.key
+*credentials*.json
+*cookie*
+mail_accounts.local.json
+
+# ---- 历史手工备份（体积大且可能含用户数据）----
+backup_*.py
+backup_*.html
+backup_*.ps1
+backup_*.xml
+backup_*.json
+backup_*.pyw
+
+# ---- 三件套构建产物 ----
+node_modules/
+android/
+capacitor-www/
+packaging/dist/
+packaging/build/
+
+# ---- Python / 编辑器 / 系统 ----
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+
+# ---- 截图 / 临时验收产物 ----
+验收截图/
+
+# ---- 打包产物（可能含用户数据/邀请码）----
+packaging/*.zip
+
+# ---- 数据备份目录 ----
+_data_backups/

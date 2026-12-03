@@ -1,0 +1,13 @@
+{
+  "ready": true,
+  "ts": "2026-11-27T10:10:02+08:00",
+  "app_id": "com.siu.app",
+  "app_name": "SIU",
+  "server_url": "https://node.tail4e48f0.ts.net",
+  "android_project": true,
+  "sync_ok": true,
+  "apk_built": false,
+  "apk_path": "",
+  "apk_bytes": 0,
+  "blocked_reason": "本机未安装 JDK：JAVA_HOME 为空且 PATH 无 java，gradlew.bat 在定位 Java 阶段即退出（退出码 9009，3.2s）。原始报错：ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH. Please set the JAVA_HOME variable in your environment to match the location of your Java installation. 同时未安装 Android SDK（ANDROID_HOME 为空，缺 platform-tools、platforms;android-35、build-tools;35.0.0）。未静默下载任何工具链；android/app/build 下仅有 .npmkeep，无 APK/AAB。工程脚手架与 sync 均成功，但 APK 未产出，不代表手机可安装。"
+}

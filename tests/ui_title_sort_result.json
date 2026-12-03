@@ -1,0 +1,229 @@
+{
+  "ts": "2026-11-27 08:06:18",
+  "results": [
+    {
+      "id": "U1a",
+      "name": "habit 置顶第一",
+      "ok": true,
+      "detail": "order=['habit', 'new-30', 'today', 'research', 'course', 'philosophy']",
+      "metrics": {}
+    },
+    {
+      "id": "U1b",
+      "name": "非置顶会话按 lastTs 倒序",
+      "ok": true,
+      "detail": "rest=['new-30', 'today', 'research', 'course', 'philosophy'] ts=[1795737646958, 1795734736686, 1795563733652, 1795218133652, 1794958933652]",
+      "metrics": {
+        "order": [
+          "new-30",
+          "today",
+          "research",
+          "course",
+          "philosophy"
+        ],
+        "lastTs": [
+          1795737646958,
+          1795734736686,
+          1795563733652,
+          1795218133652,
+          1794958933652
+        ]
+      }
+    },
+    {
+      "id": "U1c",
+      "name": "静态会话已补真实 lastTs（非同一毫秒）",
+      "ok": true,
+      "detail": "{\"today\": 1795734736686, \"research\": 1795563733652, \"course\": 1795218133652, \"philosophy\": 1794958933652}",
+      "metrics": {}
+    },
+    {
+      "id": "U3a",
+      "name": "首条消息触发自动标题且标题合规",
+      "ok": true,
+      "detail": "active=new-31 title='通信原理'",
+      "metrics": {
+        "title": "通信原理"
+      }
+    },
+    {
+      "id": "U3b",
+      "name": "thread-title / data-title / 面包屑同步",
+      "ok": true,
+      "detail": "{\"titleText\": \"通信原理\", \"dataTitle\": \"通信原理\", \"breadcrumb\": \"通信原理\"}",
+      "metrics": {}
+    },
+    {
+      "id": "U3c",
+      "name": "/title 仅调用 1 次",
+      "ok": true,
+      "detail": "fetchLog={'title': 1, 'ack': 0, 'queue': 1, 'chat': 1, 'config': 0}",
+      "metrics": {
+        "title_calls": 1
+      }
+    },
+    {
+      "id": "U3d",
+      "name": "后续轮次不重复调用 /title",
+      "ok": true,
+      "detail": "title_calls=1",
+      "metrics": {
+        "title_calls": 1
+      }
+    },
+    {
+      "id": "U2a",
+      "name": "新建会话顺序 C > B > A",
+      "ok": true,
+      "detail": "new-order=['new-33', 'new-32', 'new-31', 'new-30']",
+      "metrics": {
+        "new_order": [
+          "new-33",
+          "new-32",
+          "new-31",
+          "new-30"
+        ]
+      }
+    },
+    {
+      "id": "U2b",
+      "name": "B 发消息后排在 A 之前",
+      "ok": true,
+      "detail": "A=new-31 order=['new-33', 'new-32', 'new-31', 'new-30']",
+      "metrics": {}
+    },
+    {
+      "id": "U4a",
+      "name": "手动重命名写入成功",
+      "ok": true,
+      "detail": "menu_open=True {\"titleText\": \"我的实验记录\", \"dataTitle\": \"我的实验记录\", \"breadcrumb\": \"我的实验记录\"}",
+      "metrics": {}
+    },
+    {
+      "id": "U4b",
+      "name": "重命名后标题不被自动覆盖",
+      "ok": true,
+      "detail": "{\"titleText\": \"我的实验记录\", \"dataTitle\": \"我的实验记录\", \"breadcrumb\": \"我的实验记录\"}",
+      "metrics": {}
+    },
+    {
+      "id": "U4c",
+      "name": "titleManual 标记已持久化",
+      "ok": true,
+      "detail": "meta=true",
+      "metrics": {}
+    },
+    {
+      "id": "U5a",
+      "name": "刷新后重命名标题保持",
+      "ok": true,
+      "detail": "renamed=new-31 new-order=['new-31', 'new-33', 'new-32']",
+      "metrics": {}
+    },
+    {
+      "id": "U5b",
+      "name": "刷新后仍按 lastTs 倒序",
+      "ok": true,
+      "detail": "order=['new-31', 'new-33', 'new-32', 'today', 'research', 'course', 'philosophy']",
+      "metrics": {}
+    },
+    {
+      "id": "U5c",
+      "name": "刷新后不重复触发 /title",
+      "ok": true,
+      "detail": "title_calls=0",
+      "metrics": {
+        "title_calls": 0
+      }
+    },
+    {
+      "id": "U9a",
+      "name": "GET /config 回显 life=true / work=false",
+      "ok": true,
+      "detail": "life=True work=False",
+      "metrics": {
+        "life_enabled": true,
+        "work_enabled": false
+      }
+    },
+    {
+      "id": "U9b",
+      "name": "页面 Life 开关反映服务端 true，Work 仍 false",
+      "ok": true,
+      "detail": "{\"lifeOn\": true, \"workOn\": false, \"lifeCard\": \"21:30 · 未选择对话\", \"workCard\": \"未开启\"}",
+      "metrics": {}
+    },
+    {
+      "id": "U8a",
+      "name": "停留 30s 本页面未 POST /config",
+      "ok": true,
+      "detail": "config_posts=0",
+      "metrics": {
+        "config_posts": 0
+      }
+    },
+    {
+      "id": "U8b",
+      "name": "work 推送开关保持关闭",
+      "ok": true,
+      "detail": "work0=False work1=False",
+      "metrics": {}
+    },
+    {
+      "id": "U8c",
+      "name": "life 开关未被本页面反向改写",
+      "ok": true,
+      "detail": "life0=True life1=True",
+      "metrics": {}
+    },
+    {
+      "id": "U9c",
+      "name": "30s 后 settings 仍 life=true / work=false",
+      "ok": true,
+      "detail": "life1=True work1=False",
+      "metrics": {}
+    },
+    {
+      "id": "U6a",
+      "name": "mock 推送渲染进「Work 每日推送」会话",
+      "ok": true,
+      "detail": "{\"found\": true, \"tid\": \"new-34\", \"title\": \"Work 每日推送\", \"count\": 1, \"once\": true}",
+      "metrics": {}
+    },
+    {
+      "id": "U6b",
+      "name": "ack 请求体携带 mock 条目 id",
+      "ok": true,
+      "detail": "ackBody={\"ids\":[\"mock-qa-1\"]}",
+      "metrics": {}
+    },
+    {
+      "id": "U6c",
+      "name": "二次拉取同一条推送不重复展示",
+      "ok": true,
+      "detail": "first={'found': True, 'tid': 'new-34', 'title': 'Work 每日推送', 'count': 1, 'once': True} second={'found': True, 'tid': 'new-34', 'title': 'Work 每日推送', 'count': 1, 'once': True}",
+      "metrics": {}
+    },
+    {
+      "id": "U7-后续版本",
+      "name": "线上 HTML 无「后续版本」",
+      "ok": true,
+      "detail": "",
+      "metrics": {}
+    },
+    {
+      "id": "U7-后续上线",
+      "name": "线上 HTML 无「后续上线」",
+      "ok": true,
+      "detail": "",
+      "metrics": {}
+    },
+    {
+      "id": "U7-到点推送",
+      "name": "线上 HTML 无「到点推送」",
+      "ok": true,
+      "detail": "",
+      "metrics": {}
+    }
+  ]
+}
