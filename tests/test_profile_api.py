@@ -106,7 +106,7 @@ class ProfileProactiveApiTest(unittest.TestCase):
                         "回答后应写入记忆或更新画像：%s" % j)
 
         code, j = self.server.request("/proactive/skip", method="POST", token=self.t1, body={"qid": "no-such"})
-        self.assertEqual(code, 200)
+        self.assertEqual(code, 404, j)
 
         code, j = self.server.request("/proactive/mute", method="POST", token=self.t1,
                                       body={"topic": "兴趣发现", "days": 7})

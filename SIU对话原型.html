@@ -1005,6 +1005,9 @@ h1, h2, h3, p, strong, small, li,
         <button class="view-item" data-view="life"><svg class="icon sm"><use href="#i-heart"/></svg>Life</button>
         <button class="view-item" data-view="timeline"><svg class="icon sm"><use href="#i-time"/></svg>时间线</button>
         <button class="view-item" data-view="review"><svg class="icon sm"><use href="#i-review"/></svg>复盘</button>
+        <button class="view-item" data-view="memory"><svg class="icon sm"><use href="#i-book"/></svg>记忆</button>
+        <button class="view-item" data-view="profile"><svg class="icon sm"><use href="#i-spark"/></svg>画像</button>
+        <button class="view-item" data-view="proactive"><svg class="icon sm"><use href="#i-chat"/></svg>提问</button>
       </nav>
       <button class="new-chat" id="newChat"><svg class="icon sm"><use href="#i-plus"/></svg>新建对话</button>
       <div class="side-scroll">
@@ -1255,6 +1258,53 @@ h1, h2, h3, p, strong, small, li,
           <article class="review-letter"><h2>11 月 17 日 — 11 月 23 日</h2><p>这一周，你把大部分精力给了课内任务和科研方向。三次在深夜提到“怕来不及”，但也有两次主动把计划降到了自己能够完成的程度。</p><div class="review-quote">“不是完成得越多越好，而是计划开始更像你真实的生活。”</div><p>你记录了 4 个想法，其中“Agent 的记忆边界”在两周内出现了三次，也许它比一个偶然的念头更值得继续。跑步没有连续，但羽毛球之后，你的心情记录明显更轻松。</p><p>下周可以试试：只保留一个课内最低目标、一个科研问题，以及一个让你真正放松的习惯。</p><div class="inline-actions"><button class="soft-button primary" data-quick="根据本周复盘帮我安排下周">和 SIU 聊聊下周</button><button class="soft-button" data-action="save-review">保存这封复盘</button></div></article>
         </div></div></section>
 
+        <!-- ===== 个人记忆（SIU 2.0） ===== -->
+        <section class="view" id="view-memory"><div class="page-scroll"><div class="page-inner">
+          <div class="page-heading"><div class="eyebrow">WHAT SIU REMEMBERS ABOUT YOU</div><h1>个人记忆</h1><p>对话中沉淀下来的稳定理解；可改、可删、可恢复，也能从旧数据迁移。</p>
+            <div class="inline-actions">
+              <button class="soft-button" id="memExportBtn">导出记忆</button>
+              <button class="soft-button" id="memImportBtn">导入记忆</button>
+              <button class="soft-button primary" id="memMigrateBtn">从旧数据迁移</button>
+              <input type="file" id="memImportFile" accept="application/json,.json" hidden>
+            </div>
+          </div>
+          <div id="memStatsHost" class="siu-stats-row"></div>
+          <div class="siu-filter-bar">
+            <label class="search-box"><svg class="icon sm"><use href="#i-search"/></svg><input id="memSearch" placeholder="搜索记忆内容"></label>
+            <select id="memTypeFilter" class="soft-button" style="padding:6px 10px;font-size:12px">
+              <option value="">全部类型</option>
+              <option value="semantic">语义</option>
+              <option value="episodic">情节</option>
+              <option value="preference">偏好</option>
+              <option value="goal">目标</option>
+              <option value="task">任务</option>
+              <option value="reflection">反思</option>
+              <option value="interaction">互动</option>
+            </select>
+            <select id="memStatusFilter" class="soft-button" style="padding:6px 10px;font-size:12px">
+              <option value="active">使用中</option>
+              <option value="superseded">已替代</option>
+              <option value="deleted">已删除</option>
+            </select>
+          </div>
+          <div id="memListHost"></div>
+        </div></div></section>
+
+        <!-- ===== AI 眼中的我（SIU 2.0） ===== -->
+        <section class="view" id="view-profile"><div class="page-scroll"><div class="page-inner">
+          <div class="page-heading"><div class="eyebrow">HOW SIU SEES YOU</div><h1>AI 眼中的我</h1><p>按维度整理的推断与你确认过的信息。<strong>未确认的条目只是推断，不代表事实。</strong></p></div>
+          <div id="profileGapsHost"></div>
+          <div id="profileTimelineHost"></div>
+          <div id="profileSnapshotHost"></div>
+        </div></div></section>
+
+        <!-- ===== 主动提问中心（SIU 2.0） ===== -->
+        <section class="view" id="view-proactive"><div class="page-scroll"><div class="page-inner">
+          <div class="page-heading"><div class="eyebrow">QUESTIONS WORTH ASKING</div><h1>主动提问中心</h1><p>SIU 适时提出的问题；回答后会更新记忆与画像，也可以跳过或不再问。</p></div>
+          <div id="proactiveQueueHost"></div>
+          <div id="proactiveSettingsHost"></div>
+        </div></div></section>
+
         <!-- ===== 对话输入 ===== -->
         <footer class="composer-wrap" id="composerWrap"><div class="composer-inner">
           <div class="quick-chips" id="quickChips"></div>
@@ -1376,9 +1426,13 @@ h1, h2, h3, p, strong, small, li,
       $$('.view-item').forEach(b => b.classList.toggle('active', b.dataset.view === view));
       $$('.thread-item').forEach(b => b.classList.remove('active'));
       $('#composerWrap').classList.toggle('hidden', view !== 'chat');
-      const names = { work: 'Work', life: 'Life', timeline: '时间线', files: '文件管家', review: '每周复盘' };
+      const names = { work: 'Work', life: 'Life', timeline: '时间线', files: '文件管家', review: '每周复盘', memory: '个人记忆', profile: 'AI 眼中的我', proactive: '主动提问中心' };
       if (view !== 'chat') $('#currentTitle').textContent = names[view];
       if (view === 'files' && typeof loadOrganizer === 'function') loadOrganizer();
+      const _siuPanels = window.__siuPanels || {};
+      if (view === 'memory' && _siuPanels.loadMemoryPanel) _siuPanels.loadMemoryPanel();
+      if (view === 'profile' && _siuPanels.loadProfilePanel) _siuPanels.loadProfilePanel();
+      if (view === 'proactive' && _siuPanels.loadProactivePanel) _siuPanels.loadProactivePanel();
       closeMobileSidebar();
     }
     function switchThread(id) {
@@ -3114,6 +3168,52 @@ h1, h2, h3, p, strong, small, li,
   }
 
   function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); }
+
+  /* ---------------- 历史数据一次性清洗：剥离残留 SIU_* 标记（原文保留到 _recovered_markers） ---------------- */
+
+  const SIU_MARKER_FULL_RE = /\[\[SIU_[A-Z_]+\s*(\{[\s\S]*?\})\s*\]\]/g;
+
+  // 提取文本里所有 SIU 标记片段（含畸形未闭合的），返回 { clean, markers }；markers 保留原始文本以便回溯，不丢信息。
+  function collectSiuMarkers(text) {
+    const markers = [];
+    if (typeof text !== 'string' || !text) return { clean: text || '', markers: markers };
+    let clean = text.replace(SIU_MARKER_FULL_RE, function (whole) {
+      markers.push(whole.trim());
+      return '';
+    });
+    // 残留的畸形/截断标记：从 [[SIU_ 起，到 ]] 或文本结尾
+    clean = clean.replace(/\[\[SIU_[A-Z_]+[\s\S]{0,300}?(\]\]|$)/g, function (whole) {
+      markers.push(whole.trim());
+      return '';
+    });
+    clean = clean.replace(/\[\[SIU_[A-Z_]*$/, '').trim();
+    return { clean: clean, markers: markers };
+  }
+
+  // 幂等：仅当条目字段里仍含 [[SIU_ 时才剥离；无标记不做任何写入、不触发 scheduleSave。
+  function sanitizeStoredMarkers() {
+    let dirty = false;
+    const fields = ['content', 'title', 'detail', 'keywords', 'text'];
+    [reviews, timeline].forEach(function (arr) {
+      if (!Array.isArray(arr)) return;
+      arr.forEach(function (entry) {
+        if (!entry || typeof entry !== 'object') return;
+        const recovered = Array.isArray(entry._recovered_markers) ? entry._recovered_markers : [];
+        fields.forEach(function (f) {
+          if (typeof entry[f] !== 'string' || entry[f].indexOf('[[SIU_') < 0) return;
+          const out = collectSiuMarkers(entry[f]);
+          if (out.markers.length) {
+            out.markers.forEach(function (mk) { if (recovered.indexOf(mk) < 0) recovered.push(mk); });
+            entry[f] = out.clean;
+            dirty = true;
+          }
+        });
+        if (recovered.length) entry._recovered_markers = recovered;
+      });
+    });
+    return dirty;
+  }
+
   // 单飞串行链：任意时刻只有一个 /state POST 在飞；并发调用合流到下一次写入，
   // 链尾任务在轮到执行时才读取最新内存状态，保证尾调用真实写入，不丢最后一次改动。
   let saveChain = Promise.resolve();
@@ -3264,6 +3364,8 @@ h1, h2, h3, p, strong, small, li,
     if (saved.categoryLearn) Object.assign(categoryLearn, saved.categoryLearn);
     if (Array.isArray(saved.candidates)) { candidates.length = 0; saved.candidates.forEach(function (c) { candidates.push(c); }); }
     if (saved.synthMeta) synthMeta = saved.synthMeta;
+    // Phase 0：载入状态后一次性清洗历史残留标记；无标记不写盘、不触发保存
+    const sanitized = sanitizeStoredMarkers();
     renderHabits();
     updateHabitMeta();
     renderTimeline();
@@ -3278,6 +3380,7 @@ h1, h2, h3, p, strong, small, li,
     renderCandidates();
     applyModeUI();
     refreshTaskRadar();
+    if (sanitized) scheduleSave();
   }
 
   function registerThread(tid) {
@@ -6176,6 +6279,24 @@ h1, h2, h3, p, strong, small, li,
   }
 
   const _siuNativeFetch = window.fetch.bind(window);
+  let siuAuthGateLock = false; // 401 防重入：同一时刻只弹一次登录 gate
+  function handleSiuUnauthorized(resp, input) {
+    if (!resp || resp.status !== 401) return;
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    // 登录/注册接口的 401 属于账号名或密码错误，由表单错误提示处理，不弹登录 gate
+    if (/\/auth\/(login|register)(\?|$)/.test(url)) return;
+    if (siuAuthGateLock) return;
+    siuAuthGateLock = true;
+    try {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      localStorage.removeItem(AUTH_USER_KEY);
+    } catch (e) { /* 忽略 */ }
+    authToken = '';
+    authUser = null;
+    toast('登录已过期，请重新登录');
+    openAuthGate('login');
+    setTimeout(function () { siuAuthGateLock = false; }, 3000);
+  }
   window.fetch = function (input, init) {
     init = init || {};
     if (authToken && typeof input === 'string' && input.indexOf(ENDPOINT) === 0) {
@@ -6183,7 +6304,10 @@ h1, h2, h3, p, strong, small, li,
       headers.set('X-SIU-Token', authToken);
       init = Object.assign({}, init, { headers: headers });
     }
-    return _siuNativeFetch(input, init);
+    return _siuNativeFetch(input, init).then(function (resp) {
+      handleSiuUnauthorized(resp, input);
+      return resp;
+    });
   };
 
   function authErrorMessage(j, fallback) {
@@ -7625,10 +7749,20 @@ h1, h2, h3, p, strong, small, li,
       // 门禁：只有 done.status === 'ok' 才落库复盘；error/截断/断流不写 reviews、不触发保存
       if (doneStatus !== 'ok') throw new Error('这轮回复不完整，复盘未写入');
       if (full.trim()) {
-        reviews.unshift({ id: 'r' + Date.now(), weekStart: data.weekStart, content: full.trim(), ts: Date.now() });
-        if (reviews.length > 20) reviews.length = 20;
-        renderReview(); scheduleSave();
-        if (!auto) toast('本周复盘已生成');
+        // 落库前先剥离模型可能夹带的 SIU_* 标记；解析出的条目走既有 apply 流程，正文只存干净文本
+        const rp = extractTasks(full);
+        const rm = extractMemories(rp.clean);
+        const ri = extractInterests(rm.clean);
+        const reviewClean = ri.clean || ((rp.tasks.length || rm.memories.length || ri.interests.length) ? '（本轮复盘仅包含记录项）' : '');
+        if (rp.tasks.length) addTasks(rp.tasks);
+        rm.memories.forEach(function (m) { addMemory(m.text, m.section); });
+        if (ri.interests.length) applyInterests(ri.interests);
+        if (reviewClean) {
+          reviews.unshift({ id: 'r' + Date.now(), weekStart: data.weekStart, content: reviewClean, ts: Date.now() });
+          if (reviews.length > 20) reviews.length = 20;
+          renderReview(); scheduleSave();
+          if (!auto) toast('本周复盘已生成');
+        }
       }
     } catch (e) {
       if (!auto) toast('复盘生成失败：' + (e.message || e));
@@ -7874,6 +8008,24 @@ h1, h2, h3, p, strong, small, li,
 
   /* ---------------- 流式请求与渲染 ---------------- */
 
+  // Phase 0：把模型整段输出交服务端严格校验；返回 { trusted, markers, rejected, clean }。
+  // 网络失败 / 非 200 / 校验器未加载时 trusted=false，由调用方降级为本地解析，不得假装校验过。
+  async function validateMarkersRaw(raw) {
+    try {
+      const resp = await fetch(ENDPOINT + '/markers/validate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: raw })
+      });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const j = await resp.json();
+      if (!j || !j.ok) throw new Error('校验接口返回异常');
+      return { trusted: true, markers: j.markers || [], rejected: j.rejected || [], clean: j.clean || '' };
+    } catch (err) {
+      console.warn('[SIU] /markers/validate 不可用，降级本地解析：', err && err.message);
+      return { trusted: false, markers: [], rejected: [], clean: '' };
+    }
+  }
+
   async function run(tid, node, history, attachments, searchOn) {
     liveBusy = true;
     stoppedByUser = false;
@@ -7918,6 +8070,7 @@ h1, h2, h3, p, strong, small, li,
       let doneError = '';
       const toolNotes = [];
       let webSources = [];
+      let memoryUsed = [];
       const notesHtml = function () {
         return toolNotes.map(function (n) { return '<div class="siu-tool-note">' + escapeHtml(n) + '</div>'; }).join('');
       };
@@ -7975,6 +8128,7 @@ h1, h2, h3, p, strong, small, li,
             toolNotes.push('正在联网搜索与阅读网页…');
           }
           if (obj.web_sources) { webSources = obj.web_sources; }
+          if (obj.memory_used) { memoryUsed = Array.isArray(obj.memory_used) ? obj.memory_used : []; }
           if (obj.delta) {
             full += obj.delta;
             node.__siuPartial = full;
@@ -8001,6 +8155,9 @@ h1, h2, h3, p, strong, small, li,
         return;
       }
       if (!full.trim()) throw new Error('模型没有返回内容，请重试');
+      // Phase 0 安全修复：模型整段输出先交服务端严格校验，只应用合法标记；接口不可用时降级本地解析并明确提示
+      const vRes = await validateMarkersRaw(full);
+      // 本地提取链（原有规则）：按类型逐条解析
       const parsed = extractTasks(full);
       const hp = extractHabits(parsed.clean);
       const mp = extractMemories(hp.clean);
@@ -8017,32 +8174,67 @@ h1, h2, h3, p, strong, small, li,
       const nt = extractNotes(mo.clean);
       const dy = extractDiary(nt.clean);
       const mb = extractUserMbti(dy.clean);
-      const finalText = mb.clean || (parsed.tasks.length || hp.habits.length || mp.memories.length || ip.interests.length || pp.push || md.mode || sc.schedule.length || ex.expenses.length || sb.subs.length || op.opps.length || mo.mods.length || nt.notes.length || dy.items.length ? '已记录。' : '');
+      // 服务端校验通过：以服务端认定合法的载荷为准；未通过校验：沿用本地解析结果
+      let tasksList = parsed.tasks, habitsList = hp.habits, memoriesList = mp.memories,
+        interestsList = ip.interests, pushRes = pp.push, modeRes = md.mode,
+        scheduleList = sc.schedule, expenseList = ex.expenses, subList = sb.subs,
+        oppList = op.opps, candList = cd.cands;
+      let cleanBase = mb.clean;
+      if (vRes.trusted) {
+        const byKind = {};
+        vRes.markers.forEach(function (mk) { (byKind[mk.kind] = byKind[mk.kind] || []).push(mk.payload); });
+        tasksList = byKind.SIU_TASK || [];
+        habitsList = byKind.SIU_HABIT || [];
+        memoriesList = byKind.SIU_MEMORY || [];
+        interestsList = byKind.SIU_INTEREST || [];
+        pushRes = (byKind.SIU_PUSH || [])[0] || null;
+        // 服务端 SIU_MODE 载荷为 {mode}，归一化为本地卡片使用的 {to, sub, reason} 形状
+        modeRes = (byKind.SIU_MODE || [])[0] ? { to: byKind.SIU_MODE[0].mode, sub: '', reason: '' } : null;
+        scheduleList = byKind.SIU_SCHEDULE || [];
+        expenseList = byKind.SIU_EXPENSE || [];
+        subList = byKind.SIU_SUB || [];
+        oppList = (byKind.SIU_OPP || []).map(function (o) {
+          return { title: o.title, type: '其他', deadline: o.deadline || '', url: o.link || '' };
+        });
+        candList = (byKind.SIU_CANDIDATE || []).map(function (p) {
+          const pl = p.payload || {};
+          return { kind: p.kind, text: String(pl.title || pl.text || pl.topic || ''), payload: pl, tid: tid, ts: Date.now() };
+        });
+        cleanBase = vRes.clean || '';
+        if (vRes.rejected && vRes.rejected.length) {
+          toast('已忽略 ' + vRes.rejected.length + ' 条不合规标记');
+          console.warn('[SIU] 被服务端拒绝的标记详情：', vRes.rejected);
+        }
+      } else {
+        toast('标记未经服务端校验，已按本地规则解析');
+      }
+      const anyRecord = tasksList.length || habitsList.length || memoriesList.length || interestsList.length || pushRes || modeRes || scheduleList.length || expenseList.length || subList.length || oppList.length || candList.length || mo.mods.length || nt.notes.length || dy.items.length;
+      const finalText = cleanBase.trim() || (anyRecord ? '已记录。' : '');
       if (mb.type) {
         uiPrefs.userMbti = mb.type;
         saveUI(); renderPersonaPill();
         toast('记下你的 MBTI：' + mb.type);
       }
-      node.__siuMem = mp.memories;
-      node.__siuModeProp = md.mode;
+      node.__siuMem = memoriesList;
+      node.__siuModeProp = modeRes;
       const cardList = dualCardList(finalText);
       const dualHtml = cardList ? dualCardsFromList(cardList) : '';
       const shownText = dualHtml ? (dualParts(finalText) || [finalText]).join('\n\n') : finalText;
       if (dualHtml && node.classList) node.classList.add('siu-no-pet');
-      contentEl.innerHTML = notesHtml() + (dualHtml || mdLite(finalText)) + sourcesHtml(webSources) + memCardsHtml(mp.memories) + modeCardHtml(md.mode);
+      contentEl.innerHTML = notesHtml() + (dualHtml || mdLite(finalText)) + sourcesHtml(webSources) + memCardsHtml(memoriesList) + modeCardHtml(modeRes) + memUsedChipHtml(memoryUsed);
       history.push({ role: 'assistant', content: shownText, cards: cardList || undefined, ts: Date.now(), sources: webSources });
       touchThread(tid);
       node.__siuRetry = null;
-      if (parsed.tasks.length) addTasks(parsed.tasks);
-      if (hp.habits.length) applyHabits(hp.habits);
-      if (ip.interests.length) applyInterests(ip.interests);
-      if (pp.push) applyPush(pp.push);
-      if (sc.schedule.length && !truncated) applySchedule(sc.schedule);
-      if (sc.schedule.length && truncated) toast('课表解析被截断，本次没有写入；请重新导入或改用截图分批');
-      if (ex.expenses.length) applyExpenses(ex.expenses);
-      if (sb.subs.length) applySubs(sb.subs);
-      if (op.opps.length) applyOpps(op.opps);
-      if (cd.cands.length) addCandidates(cd.cands, tid);
+      if (tasksList.length) addTasks(tasksList);
+      if (habitsList.length) applyHabits(habitsList);
+      if (interestsList.length) applyInterests(interestsList);
+      if (pushRes) applyPush(pushRes);
+      if (scheduleList.length && !truncated) applySchedule(scheduleList);
+      if (scheduleList.length && truncated) toast('课表解析被截断，本次没有写入；请重新导入或改用截图分批');
+      if (expenseList.length) applyExpenses(expenseList);
+      if (subList.length) applySubs(subList);
+      if (oppList.length) applyOpps(oppList);
+      if (candList.length) addCandidates(candList, tid);
       if (mo.mods.length || nt.notes.length) applyModulesAndNotes(mo.mods, nt.notes);
       if (dy.items.length) {
         dy.items.forEach(function (d) { addDiary(Object.assign({ source: 'ai' }, d)); });
@@ -8251,6 +8443,52 @@ h1, h2, h3, p, strong, small, li,
       '.siu-ob-chips{display:flex;flex-wrap:wrap;gap:7px}',
       '.siu-ob-chip{border:1px solid var(--border);background:var(--surface);color:var(--text-soft);font-size:12.5px;padding:7px 14px;border-radius:999px;cursor:pointer}',
       '.siu-ob-chip.on{background:var(--accent-faint);border-color:var(--accent);color:var(--accent)}',
+
+      /* ---- SIU 2.0 三面板：记忆 / 画像 / 主动提问 ---- */
+      '.siu-stats-row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}',
+      '.siu-stat{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px 13px;min-width:96px}',
+      '.siu-stat .num{font:600 18px Georgia,serif}',
+      '.siu-stat .lab{font-size:10px;color:var(--muted)}',
+      '.siu-filter-bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px;align-items:center}',
+      '.siu-filter-bar .search-box{flex:1 1 180px;display:flex;align-items:center;gap:6px;padding:0 10px}',
+      '.siu-filter-bar .search-box input{flex:1;border:0;background:transparent;outline:none;font-size:12.5px;color:var(--text)}',
+      '.siu-card-list{display:flex;flex-direction:column;gap:10px}',
+      '.siu-item-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px}',
+      '.siu-item-card .ic-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+      '.siu-badge{font-size:10px;border-radius:5px;padding:1px 7px;background:var(--surface-soft);color:var(--text-soft)}',
+      '.siu-badge.type{background:var(--accent-faint);color:var(--accent)}',
+      '.siu-badge.conf{background:#eef3ea;color:#4a7a3a}',
+      '.siu-badge.prio-h{background:#fbeaea;color:#b4372f}',
+      '.siu-badge.prio-m{background:#fdf3e6;color:#9a6a2a}',
+      '.siu-badge.prio-l{background:var(--surface-soft);color:var(--muted)}',
+      '.siu-importance{height:5px;border-radius:999px;background:var(--surface-soft);overflow:hidden;margin:7px 0}',
+      '.siu-importance i{display:block;height:100%;background:var(--accent)}',
+      '.siu-item-meta{display:flex;flex-wrap:wrap;gap:10px;font-size:10.5px;color:var(--muted);margin-top:6px}',
+      '.siu-item-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}',
+      '.siu-errbar{display:flex;align-items:center;gap:10px;border:1px solid #b4372f;background:rgba(180,55,47,.06);border-radius:10px;padding:9px 12px;margin:10px 0;font-size:12px;color:#7f241d}',
+      '.siu-errbar button{margin-left:auto;flex:0 0 auto}',
+      '.siu-empty{padding:26px 12px;text-align:center;color:var(--muted);font-size:12.5px}',
+      '.siu-section{margin:18px 0}',
+      '.siu-section h3{font-size:13px;font-weight:600;margin:0 0 10px}',
+      '.siu-dim-group{margin:12px 0}',
+      '.siu-dim-group>h4{font-size:11px;letter-spacing:.06em;color:var(--muted);margin:0 0 8px;text-transform:uppercase}',
+      '.siu-muted-list{display:flex;flex-direction:column;gap:8px}',
+      '.siu-collapsed>summary{cursor:pointer;font-size:12px;color:var(--text);padding:8px 0;list-style:none}',
+      '.siu-collapsed>summary::-webkit-details-marker{display:none}',
+      '.siu-collapsed[open]>summary{margin-bottom:6px}',
+      '.siu-mem-chip{display:inline-flex;align-items:center;gap:6px;margin-top:8px}',
+      '.siu-mem-chip-btn{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;font-size:10.5px;padding:3px 10px;cursor:pointer}',
+      '.siu-mem-chip-list{margin-top:6px;border:1px solid var(--border);border-radius:10px;background:var(--surface-soft);padding:8px 10px;max-width:320px}',
+      '.siu-mem-chip-list li{font-size:11px;color:var(--text-soft);margin:4px 0;list-style:none}',
+      '.siu-proc-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:13px 15px;margin:10px 0}',
+      '.siu-proc-why{font-size:11.5px;color:var(--muted);margin:6px 0;line-height:1.6}',
+      '.siu-proc-upd{font-size:11px;color:var(--text-soft);background:var(--surface-soft);border-radius:8px;padding:6px 9px;margin:6px 0}',
+      '.siu-score-parts{font-size:10.5px;color:var(--muted);margin-top:6px}',
+      '.siu-score-parts ul{margin:4px 0 0;padding-left:16px}',
+      '.siu-proc-answer{display:flex;gap:8px;margin-top:9px;flex-wrap:wrap}',
+      '.siu-proc-answer textarea{flex:1 1 200px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);padding:8px 10px;font-size:12.5px;outline:none;resize:vertical}',
+      '.siu-inp{border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--text);padding:6px 9px;font-size:12px;outline:none}',
+      '.siu-imp-range{width:90px;accent-color:var(--accent)}',
 
       /* ---- 移动端：Claude App 式底部标签栏 + 抽屉 + 底部弹层 ---- */
       '.siu-tabbar{display:none}',
@@ -8558,6 +8796,501 @@ h1, h2, h3, p, strong, small, li,
     setTimeout(function () { generateReview(true); }, 4000);
     // 本地抓取器/QA 的唯一入口：走同一套 applySchedule，保证去重与持久化
     window.__siuImportSchedule = applySchedule;
+
+    /* ==================================================================
+     * SIU 2.0 三面板：个人记忆 / AI 眼中的我 / 主动提问中心
+     * 全部走后端真实接口；失败走错误条 + 重试，不伪造占位数据。
+     * ================================================================== */
+    const MEM_TYPE_LABELS = { semantic: '语义', episodic: '情节', preference: '偏好', goal: '目标', task: '任务', reflection: '反思', interaction: '互动' };
+    const PROFILE_DIM_LABELS = { basic: '基础信息', role: '角色身份', interest_long: '长期兴趣', interest_short: '短期关注', project: '项目经历', goal_long: '长期目标', goal_short: '短期目标', skill: '技能', habit: '习惯', interaction_pref: '互动偏好', idea: '观点想法', experience: '经历体验' };
+
+    function _pEsc(s) { return String(s == null ? '' : s).replace(/[&<>'"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[c]; }); }
+    function _pFmtTime(iso) {
+      if (!iso) return '—';
+      const s = String(iso);
+      return s.length > 10 ? s.slice(0, 16).replace('T', ' ') : s;
+    }
+    function _pBytes(n) {
+      const v = Number(n) || 0;
+      if (v < 1024) return v + ' B';
+      if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+      return (v / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+    async function _pApiGet(path) {
+      const resp = await fetch(ENDPOINT + path, { headers: { 'Accept': 'application/json' } });
+      let j = null;
+      try { j = await resp.json(); } catch (e) { j = null; }
+      if (!resp.ok || !j || j.ok === false) throw new Error((j && (j.error || j.message)) || ('HTTP ' + resp.status));
+      return j;
+    }
+    async function _pApiPost(path, body) {
+      const resp = await fetch(ENDPOINT + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(body || {})
+      });
+      let j = null;
+      try { j = await resp.json(); } catch (e) { j = null; }
+      if (!resp.ok || !j || j.ok === false) throw new Error((j && (j.error || j.message)) || ('HTTP ' + resp.status));
+      return j;
+    }
+    function _pRenderErr(host, msg, retryFn) {
+      if (!host) return;
+      host.innerHTML = '<div class="siu-errbar"><span>加载失败：' + _pEsc(msg) + '</span><button class="soft-button primary" type="button">重试</button></div>';
+      const btn = host.querySelector('button');
+      if (btn && retryFn) btn.addEventListener('click', retryFn);
+    }
+    function _pToastFail(err, prefix) { toast((prefix || '操作失败') + '：' + ((err && (err.message || err)) || '未知错误')); }
+
+    /* ---------- 面板 1：个人记忆 ---------- */
+    const memState = { q: '', type: '', status: 'active', filtersBound: false };
+
+    function loadMemoryPanel() {
+      const listHost = document.getElementById('memListHost');
+      if (!listHost) return;
+      _bindMemFilters();
+      listHost.innerHTML = '<div class="siu-empty">正在加载记忆…</div>';
+      Promise.all([_pApiGet('/memory/stats'), _pMemoryFetchList()]).then(function (rs) {
+        _pRenderStats(rs[0]);
+        _pRenderMemList(rs[1].items || [], rs[1].total || 0);
+      }).catch(function (err) { _pRenderErr(listHost, err.message || err, loadMemoryPanel); });
+    }
+
+    function _pMemoryFetchList() {
+      const qs = new URLSearchParams();
+      if (memState.type) qs.set('type', memState.type);
+      if (memState.status) qs.set('status', memState.status);
+      if (memState.q) qs.set('q', memState.q);
+      qs.set('limit', '50');
+      qs.set('offset', '0');
+      return _pApiGet('/memory/list?' + qs.toString());
+    }
+
+    function _pRenderStats(stats) {
+      const host = document.getElementById('memStatsHost');
+      if (!host) return;
+      if (!stats) { host.innerHTML = ''; return; }
+      const byType = stats.by_type || {};
+      const typeChips = Object.keys(byType).map(function (t) {
+        return '<span class="siu-badge type">' + _pEsc(MEM_TYPE_LABELS[t] || t) + ' ' + byType[t] + '</span>';
+      }).join('');
+      host.innerHTML =
+        '<div class="siu-stat"><div class="num">' + (stats.total || 0) + '</div><div class="lab">记忆总数</div></div>' +
+        '<div class="siu-stat"><div class="num">' + _pBytes(stats.db_bytes) + '</div><div class="lab">占用字节</div></div>' +
+        '<div style="flex:1 1 100%;display:flex;flex-wrap:wrap;gap:6px">' + typeChips + '</div>';
+    }
+
+    function _pRenderMemList(items) {
+      const host = document.getElementById('memListHost');
+      if (!host) return;
+      if (!items.length) {
+        host.innerHTML = '<div class="siu-empty">还没有记忆，去聊两句，或从旧数据迁移</div>';
+        return;
+      }
+      host.innerHTML = '<div class="siu-card-list">' + items.map(_pMemCard).join('') + '</div>';
+    }
+
+    function _pMemCard(m) {
+      const imp = Math.round((Number(m.importance) || 0) * 100);
+      const conf = Math.round((Number(m.confidence) || 0) * 100);
+      const sens = m.sensitivity === 'sensitive';
+      const statusLabel = m.status === 'deleted' ? '已删除' : (m.status === 'superseded' ? '已替代' : '使用中');
+      let actions = '';
+      if (m.status !== 'deleted') {
+        actions += '<label style="display:inline-flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted)">重要度<input type="range" min="0" max="1" step="0.1" class="siu-imp-range" data-pact="mem-imp" data-id="' + m.memory_id + '" value="' + (Number(m.importance) || 0) + '"></label>' +
+          '<button class="soft-button" data-pact="mem-edit" data-id="' + m.memory_id + '">编辑</button>' +
+          '<button class="soft-button" data-pact="mem-history" data-id="' + m.memory_id + '">历史</button>' +
+          '<button class="soft-button" data-pact="mem-toggle-sens" data-id="' + m.memory_id + '">' + (sens ? '设为普通' : '设为敏感') + '</button>' +
+          '<button class="soft-button" data-pact="mem-delete" data-id="' + m.memory_id + '">删除</button>';
+      } else {
+        actions += '<button class="soft-button primary" data-pact="mem-restore" data-id="' + m.memory_id + '">恢复</button>';
+      }
+      return '<article class="siu-item-card" data-mid="' + m.memory_id + '">' +
+        '<div class="ic-head">' +
+          '<span class="siu-badge type">' + _pEsc(MEM_TYPE_LABELS[m.memory_type] || m.memory_type || '其他') + '</span>' +
+          '<span class="siu-badge">' + _pEsc(statusLabel) + '</span>' +
+          (sens ? '<span class="siu-badge prio-h">敏感</span>' : '<span class="siu-badge">普通</span>') +
+          '<span style="margin-left:auto;font-size:10.5px;color:var(--muted)">更新于 ' + _pFmtTime(m.updated_at || m.created_at) + '</span>' +
+        '</div>' +
+        '<div class="siu-mem-content" style="margin-top:7px;font-size:13px;line-height:1.6">' + _pEsc(m.content) + '</div>' +
+        '<div class="siu-importance" title="重要度"><i style="width:' + imp + '%"></i></div>' +
+        '<div class="siu-item-meta"><span>重要度 ' + imp + '%</span><span>置信度 ' + conf + '%</span><span>来源：' + _pEsc(m.source || '对话') + '</span></div>' +
+        '<div class="siu-item-actions">' + actions + '</div>' +
+      '</article>';
+    }
+
+    function _bindMemFilters() {
+      if (memState.filtersBound) return;
+      const search = document.getElementById('memSearch');
+      const type = document.getElementById('memTypeFilter');
+      const status = document.getElementById('memStatusFilter');
+      if (!search || !type || !status) return;
+      memState.filtersBound = true;
+      let t;
+      search.addEventListener('input', function () { clearTimeout(t); t = setTimeout(function () { memState.q = search.value.trim(); loadMemoryPanel(); }, 250); });
+      type.addEventListener('change', function () { memState.type = type.value; loadMemoryPanel(); });
+      status.addEventListener('change', function () { memState.status = status.value; loadMemoryPanel(); });
+      const exportBtn = document.getElementById('memExportBtn');
+      const importBtn = document.getElementById('memImportBtn');
+      const importFile = document.getElementById('memImportFile');
+      const migrateBtn = document.getElementById('memMigrateBtn');
+      if (exportBtn) exportBtn.addEventListener('click', _memExport);
+      if (importBtn && importFile) importBtn.addEventListener('click', function () { importFile.click(); });
+      if (importFile) importFile.addEventListener('change', function () { _memImportPick(importFile.files && importFile.files[0]); importFile.value = ''; });
+      if (migrateBtn) migrateBtn.addEventListener('click', _memMigrateDry);
+    }
+
+    function _memEdit(mid) {
+      const card = document.querySelector('[data-mid="' + mid + '"]');
+      if (!card) return;
+      const contentEl = card.querySelector('.siu-mem-content');
+      const orig = contentEl.textContent;
+      contentEl.innerHTML = '<textarea class="siu-inp" data-mem-edit-area style="width:100%;min-height:64px;resize:vertical">' + _pEsc(orig) + '</textarea>' +
+        '<div style="display:flex;gap:6px;margin-top:6px"><button class="soft-button primary" data-pact="mem-save" data-id="' + mid + '">保存</button>' +
+        '<button class="soft-button" data-pact="mem-cancel-edit" data-id="' + mid + '">取消</button></div>';
+    }
+    function _memSave(mid) {
+      const card = document.querySelector('[data-mid="' + mid + '"]');
+      const area = card && card.querySelector('[data-mem-edit-area]');
+      const value = area ? area.value.trim() : '';
+      if (!value) { toast('内容不能为空'); return; }
+      _pApiPost('/memory/update', { memory_id: mid, content: value }).then(function () { toast('记忆已更新'); loadMemoryPanel(); }).catch(function (err) { _pToastFail(err, '更新失败'); });
+    }
+    function _memToggleSens(mid) {
+      const card = document.querySelector('[data-mid="' + mid + '"]');
+      const sensNow = !!(card && card.querySelector('.siu-badge.prio-h'));
+      const next = sensNow ? 'normal' : 'sensitive';
+      _pApiPost('/memory/update', { memory_id: mid, sensitivity: next }).then(function () { loadMemoryPanel(); }).catch(function (err) { _pToastFail(err, '设置失败'); });
+    }
+    function _memSetImportance(mid, val) {
+      const importance = Math.max(0, Math.min(1, Number(val) || 0));
+      _pApiPost('/memory/update', { memory_id: mid, importance: importance }).then(function () { loadMemoryPanel(); }).catch(function (err) { _pToastFail(err, '设置失败'); });
+    }
+    function _memDelete(mid) {
+      _pApiPost('/memory/delete', { memory_id: mid }).then(function () { toast('已删除，可在已删除里恢复'); loadMemoryPanel(); }).catch(function (err) { _pToastFail(err, '删除失败'); });
+    }
+    function _memRestore(mid) {
+      _pApiPost('/memory/restore', { memory_id: mid }).then(function () { toast('已恢复'); loadMemoryPanel(); }).catch(function (err) { _pToastFail(err, '恢复失败'); });
+    }
+    function _memHistory(mid) {
+      _pApiGet('/memory/history?memory_id=' + encodeURIComponent(mid)).then(function (j) {
+        const items = (j && j.items) || [];
+        const html = items.length
+          ? '<div class="siu-muted-list">' + items.map(function (h) {
+              return '<div class="siu-item-card"><div class="siu-item-meta"><span>' + _pEsc(h.action || '') + '</span><span>' + _pFmtTime(h.changed_at || h.created_at) + '</span></div><div style="margin-top:6px;font-size:12px;line-height:1.6">' + _pEsc(h.content || h.old_value || '') + '</div></div>';
+            }).join('') + '</div>'
+          : '<div class="siu-empty">暂无历史版本</div>';
+        openModal('历史版本', html);
+      }).catch(function (err) { openModal('历史版本', '<div class="siu-errbar">加载失败：' + _pEsc(err.message || err) + '</div>'); });
+    }
+
+    function _memExport() {
+      _pApiGet('/memory/export').then(function (j) {
+        const blob = new Blob([JSON.stringify(j.data || {}, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'siu-memory-' + Date.now() + '.json';
+        document.body.appendChild(a); a.click(); a.remove();
+        URL.revokeObjectURL(a.href);
+      }).catch(function (err) { _pToastFail(err, '导出失败'); });
+    }
+
+    let _memImportData = null;
+    function _memImportPick(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function () {
+        let data;
+        try { data = JSON.parse(reader.result); } catch (e) { toast('文件不是合法 JSON'); return; }
+        _memImportData = data;
+        _pApiPost('/memory/import', { data: data, dry_run: true }).then(function (j) {
+          const html = '<p style="font-size:12px;color:var(--muted)">预检结果：可新增 ' + (j.added || 0) + ' 条，跳过 ' + (j.skipped || 0) + ' 条，更新 ' + (j.updated || 0) + ' 条。</p>' +
+            '<div style="display:flex;gap:8px;margin-top:10px"><button class="soft-button primary" data-pact="mem-import-confirm">确认导入</button><button class="soft-button" data-pact="mem-import-cancel">取消</button></div>';
+          openModal('导入记忆', html);
+        }).catch(function (err) { _pToastFail(err, '预检失败'); });
+      };
+      reader.readAsText(file, 'utf-8');
+    }
+    function _memImportConfirm() {
+      if (!_memImportData) return;
+      _pApiPost('/memory/import', { data: _memImportData, dry_run: false }).then(function (j) {
+        toast('导入完成：新增 ' + (j.added || 0) + '，更新 ' + (j.updated || 0) + '，跳过 ' + (j.skipped || 0));
+        closeModal(); _memImportData = null; loadMemoryPanel();
+      }).catch(function (err) { _pToastFail(err, '导入失败'); });
+    }
+
+    function _memMigrateDry() {
+      _pApiPost('/memory/migrate', { dry_run: true }).then(function (j) {
+        const html = '<p style="font-size:12px;color:var(--muted)">预检：发现旧数据 ' + (j.found || 0) + ' 条，可新增 ' + (j.added || 0) + ' 条，跳过 ' + (j.skipped || 0) + ' 条，无效 ' + (j.invalid || 0) + ' 条。</p>' +
+          '<div style="display:flex;gap:8px;margin-top:10px"><button class="soft-button primary" data-pact="mem-migrate-confirm">确认迁移</button><button class="soft-button" data-pact="mem-migrate-cancel">取消</button></div>';
+        openModal('从旧数据迁移', html);
+      }).catch(function (err) { _pToastFail(err, '预检失败'); });
+    }
+    function _memMigrateConfirm() {
+      _pApiPost('/memory/migrate', { dry_run: false }).then(function (j) {
+        toast('迁移完成：新增 ' + (j.added || 0) + '，跳过 ' + (j.skipped || 0) + '，无效 ' + (j.invalid || 0));
+        closeModal(); loadMemoryPanel();
+      }).catch(function (err) { _pToastFail(err, '迁移失败'); });
+    }
+
+    /* ---------- 面板 2：AI 眼中的我 ---------- */
+    function loadProfilePanel() {
+      const snapHost = document.getElementById('profileSnapshotHost');
+      if (!snapHost) return;
+      snapHost.innerHTML = '<div class="siu-empty">正在加载画像…</div>';
+      Promise.all([_pApiGet('/profile/snapshot'), _pApiGet('/profile/gaps'), _pApiGet('/profile/timeline?days=30')]).then(function (rs) {
+        _pRenderSnapshot(rs[0].dimensions || {});
+        _pRenderGaps((rs[1] && rs[1].items) || []);
+        _pRenderTimeline((rs[2] && rs[2].items) || []);
+      }).catch(function (err) { _pRenderErr(snapHost, err.message || err, loadProfilePanel); });
+    }
+
+    function _pRenderSnapshot(dimensions) {
+      const host = document.getElementById('profileSnapshotHost');
+      if (!host) return;
+      const dims = Object.keys(PROFILE_DIM_LABELS).filter(function (d) { return (dimensions[d] || []).length; });
+      if (!dims.length) { host.innerHTML = '<div class="siu-empty">还没有关于你的画像条目。</div>'; return; }
+      host.innerHTML = '<div class="siu-section"><h3>画像条目</h3>' + dims.map(function (d) {
+        const cards = (dimensions[d] || []).map(_pProfileCard).join('');
+        return '<div class="siu-dim-group"><h4>' + _pEsc(PROFILE_DIM_LABELS[d]) + '</h4><div class="siu-card-list">' + cards + '</div></div>';
+      }).join('') + '</div>';
+    }
+
+    function _pProfileCard(e) {
+      const conf = Math.round((Number(e.confidence) || 0) * 100);
+      const srcLabel = ({ inferred: '推断', user: '本人', memory: '记忆' })[e.source] || e.source || '未知';
+      const confirmBadge = e.confirmed ? '<span class="siu-badge conf">已确认</span>' : '<span class="siu-badge prio-m">未确认</span>';
+      return '<article class="siu-item-card" data-eid="' + e.entry_id + '">' +
+        '<div class="ic-head"><span class="siu-badge type">' + _pEsc(PROFILE_DIM_LABELS[e.dimension] || e.dimension) + '</span>' + confirmBadge +
+          '<span style="margin-left:auto;font-size:10.5px;color:var(--muted)">' + _pFmtTime(e.updated_at) + '</span></div>' +
+        '<div class="siu-profile-value" style="margin-top:7px;font-size:13px;line-height:1.6">' + _pEsc(e.value) + '</div>' +
+        '<div class="siu-item-meta"><span>来源：' + _pEsc(srcLabel) + '</span><span>置信度 ' + conf + '%</span></div>' +
+        '<div class="siu-item-actions">' +
+          (e.confirmed ? '' : '<button class="soft-button" data-pact="pf-confirm" data-id="' + e.entry_id + '">确认</button>') +
+          '<button class="soft-button" data-pact="pf-correct" data-id="' + e.entry_id + '">纠正</button>' +
+          '<button class="soft-button" data-pact="pf-delete" data-id="' + e.entry_id + '">删除</button>' +
+        '</div></article>';
+    }
+
+    function _pfCorrect(eid) {
+      const card = document.querySelector('[data-eid="' + eid + '"]');
+      const vEl = card && card.querySelector('.siu-profile-value');
+      if (!vEl) return;
+      const orig = vEl.textContent;
+      vEl.innerHTML = '<textarea class="siu-inp" data-pf-area style="width:100%;min-height:56px;resize:vertical">' + _pEsc(orig) + '</textarea>' +
+        '<div style="display:flex;gap:6px;margin-top:6px"><button class="soft-button primary" data-pact="pf-correct-save" data-id="' + eid + '">保存</button>' +
+        '<button class="soft-button" data-pact="pf-correct-cancel" data-id="' + eid + '">取消</button></div>';
+    }
+    function _pfCorrectSave(eid) {
+      const card = document.querySelector('[data-eid="' + eid + '"]');
+      const area = card && card.querySelector('[data-pf-area]');
+      const value = area ? area.value.trim() : '';
+      if (!value) { toast('纠正内容不能为空'); return; }
+      _pApiPost('/profile/correct', { entry_id: eid, value: value }).then(function () { toast('已纠正'); loadProfilePanel(); }).catch(function (err) { _pToastFail(err, '纠正失败'); });
+    }
+    function _pfConfirm(eid) {
+      _pApiPost('/profile/confirm', { entry_id: eid }).then(function () { toast('已确认'); loadProfilePanel(); }).catch(function (err) { _pToastFail(err, '确认失败'); });
+    }
+    function _pfDelete(eid) {
+      _pApiPost('/profile/delete', { entry_id: eid }).then(function () { toast('已删除'); loadProfilePanel(); }).catch(function (err) { _pToastFail(err, '删除失败'); });
+    }
+
+    function _pRenderGaps(items) {
+      const host = document.getElementById('profileGapsHost');
+      if (!host) return;
+      if (!items.length) { host.innerHTML = ''; return; }
+      host.innerHTML = '<div class="siu-section"><h3>SIU 还有待了解的问题</h3><div class="siu-card-list">' + items.map(function (g) {
+        const prio = g.priority === 'high' ? 'prio-h' : (g.priority === 'medium' ? 'prio-m' : 'prio-l');
+        return '<div class="siu-item-card"><div class="ic-head"><span class="siu-badge type">' + _pEsc(PROFILE_DIM_LABELS[g.dimension] || g.dimension) + '</span>' +
+          '<span class="siu-badge ' + prio + '">优先级 ' + _pEsc(g.priority || '低') + '</span></div>' +
+          '<div style="margin-top:6px;font-size:12.5px;line-height:1.6">' + _pEsc(g.question) + '</div></div>';
+      }).join('') + '</div></div>';
+    }
+
+    function _pRenderTimeline(items) {
+      const host = document.getElementById('profileTimelineHost');
+      if (!host) return;
+      if (!items.length) { host.innerHTML = ''; return; }
+      host.innerHTML = '<div class="siu-section"><h3>最近 30 天变化</h3><div class="siu-muted-list">' + items.map(function (t) {
+        return '<div class="siu-item-card"><div class="siu-item-meta"><span>' + _pEsc(PROFILE_DIM_LABELS[t.dimension] || t.dimension) + '</span><span>' + _pFmtTime(t.updated_at) + '</span></div>' +
+          '<div style="margin-top:6px;font-size:12px;line-height:1.6">' + _pEsc(t.value) + '</div></div>';
+      }).join('') + '</div></div>';
+    }
+
+    /* ---------- 面板 3：主动提问中心 ---------- */
+    function loadProactivePanel() {
+      const host = document.getElementById('proactiveQueueHost');
+      if (!host) return;
+      host.innerHTML = '<div class="siu-empty">正在加载提问队列…</div>';
+      Promise.all([_pApiGet('/proactive/queue'), _pApiGet('/proactive/settings')]).then(function (rs) {
+        _pRenderQueue(rs[0] || {});
+        _pRenderSettings((rs[1] && rs[1].settings) || {});
+      }).catch(function (err) { _pRenderErr(host, err.message || err, loadProactivePanel); });
+    }
+
+    function _pRenderQueue(q) {
+      const host = document.getElementById('proactiveQueueHost');
+      const pending = q.pending || [];
+      const answered = q.answered || [];
+      const skipped = q.skipped || [];
+      const muted = q.muted || [];
+      let html = '<div class="siu-section"><h3>待回答（' + pending.length + '）</h3>';
+      html += pending.length ? pending.map(_pProcCard).join('') : '<div class="siu-empty">当前没有待回答的问题。</div>';
+      html += '</div>';
+      html += _pProcListBlock('已回答', answered);
+      html += _pProcListBlock('已跳过', skipped);
+      html += _pMutedBlock(muted);
+      host.innerHTML = html;
+    }
+
+    function _pProcCard(c) {
+      const parts = c.score_parts || {};
+      const partsHtml = Object.keys(parts).length
+        ? '<details class="siu-score-parts"><summary>评分明细</summary><ul>' + Object.keys(parts).map(function (k) {
+            return '<li>' + _pEsc(k) + '：' + _pEsc(String(parts[k])) + '</li>';
+          }).join('') + '</ul></details>'
+        : '';
+      const upd = c.expected_update || {};
+      const updKeys = Object.keys(upd).filter(function (k) { return upd[k]; });
+      const updHtml = updKeys.length ? '<div class="siu-proc-upd">回答后会更新：' + updKeys.map(function (k) { return _pEsc(k) + '（' + _pEsc(String(upd[k])) + '）'; }).join('、') + '</div>' : '';
+      const qid = c.qid || c.id;
+      return '<article class="siu-proc-card" data-qid="' + qid + '">' +
+        '<div style="font-size:13.5px;font-weight:500">' + _pEsc(c.question || '') + '</div>' +
+        (c.why ? '<div class="siu-proc-why">为什么问：' + _pEsc(c.why) + '</div>' : '') +
+        updHtml + partsHtml +
+        '<div class="siu-proc-answer"><textarea data-proc-answer-area placeholder="写下你的回答…"></textarea>' +
+          '<div style="display:flex;flex-direction:column;gap:6px;justify-content:center">' +
+          '<button class="soft-button primary" data-pact="pa-answer" data-id="' + qid + '">提交回答</button>' +
+          '<button class="soft-button" data-pact="pa-skip" data-id="' + qid + '">跳过</button>' +
+          '<button class="soft-button" data-pact="pa-mute" data-id="' + qid + '" data-topic="' + _pEsc(c.topic || '') + '">这个主题不再问</button>' +
+          '</div></div></article>';
+    }
+
+    function _pProcListBlock(title, items) {
+      if (!items.length) return '';
+      return '<details class="siu-collapsed siu-section" open><summary>' + _pEsc(title) + '（' + items.length + '）</summary><div class="siu-muted-list">' +
+        items.map(function (c) {
+          return '<div class="siu-item-card"><div style="font-size:12.5px;line-height:1.6">' + _pEsc(c.question || '') + '</div></div>';
+        }).join('') + '</div></details>';
+    }
+    function _pMutedBlock(muted) {
+      if (!muted.length) return '';
+      return '<details class="siu-collapsed siu-section"><summary>已静音主题（' + muted.length + '）</summary><div class="siu-muted-list">' +
+        muted.map(function (t) { return '<div class="siu-item-card"><div style="font-size:12px;color:var(--text-soft)">' + _pEsc(typeof t === 'string' ? t : (t.topic || JSON.stringify(t))) + '</div></div>'; }).join('') + '</div></details>';
+    }
+
+    function _paAnswer(qid) {
+      const card = document.querySelector('[data-qid="' + qid + '"]');
+      const area = card && card.querySelector('[data-proc-answer-area]');
+      const answer = area ? area.value.trim() : '';
+      if (!answer) { toast('先写回答再提交'); return; }
+      _pApiPost('/proactive/answer', { qid: qid, answer: answer }).then(function (j) {
+        toast('已回答' + (j.profile_updates ? '，画像已更新' : ''));
+        loadProactivePanel();
+      }).catch(function (err) { _pToastFail(err, '提交失败'); });
+    }
+    function _paSkip(qid) {
+      _pApiPost('/proactive/skip', { qid: qid }).then(function () { toast('已跳过'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '跳过失败'); });
+    }
+    function _paMute(btn) {
+      const topic = btn.dataset.topic || '';
+      if (!topic) { toast('缺少主题信息，无法静音'); return; }
+      _pApiPost('/proactive/mute', { topic: topic }).then(function () { toast('已静音该主题'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '静音失败'); });
+    }
+
+    function _pRenderSettings(s) {
+      const host = document.getElementById('proactiveSettingsHost');
+      if (!host) return;
+      host.innerHTML = '<div class="siu-section"><h3>提问设置</h3>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>启用主动提问</strong><small>关闭后 SIU 不会主动找你确认信息</small></div>' +
+          '<button class="siu-switch ' + (s.enabled ? 'on' : '') + '" data-pact="ps-switch" data-key="enabled"><i></i></button></div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>暂停提问</strong><small>临时暂停，恢复后继续</small></div>' +
+          '<button class="siu-switch ' + (s.paused ? 'on' : '') + '" data-pact="ps-switch" data-key="paused"><i></i></button></div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>每天最多几条</strong><small>单日主动提问上限</small></div>' +
+          '<input class="siu-inp" type="number" min="0" max="20" id="psMaxPerDay" value="' + (s.max_per_day || 3) + '"></div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>静默时段</strong><small>该时段内不主动提问</small></div>' +
+          '<div style="display:flex;gap:6px;align-items:center"><input class="siu-inp" type="time" id="psQuietStart" value="' + (s.quiet_start || '23:00') + '"><span>至</span><input class="siu-inp" type="time" id="psQuietEnd" value="' + (s.quiet_end || '07:00') + '"></div></div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>允许主题（逗号分隔）</strong><small>留空表示不限制</small></div>' +
+          '<input class="siu-inp" id="psAllow" style="width:200px" value="' + _pEsc((s.allow_topics || []).join(', ')) + '"></div>' +
+        '<div class="siu-settings-row"><div class="sr-main"><strong>禁止主题（逗号分隔）</strong><small>命中即不再主动问</small></div>' +
+          '<input class="siu-inp" id="psBlock" style="width:200px" value="' + _pEsc((s.block_topics || []).join(', ')) + '"></div>' +
+        '<div style="margin-top:10px"><button class="soft-button primary" data-pact="ps-save">保存设置</button></div>' +
+      '</div>';
+    }
+    function _psSave() {
+      const split = function (v) { return String(v || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
+      const enabledBtn = document.querySelector('[data-key="enabled"]');
+      const pausedBtn = document.querySelector('[data-key="paused"]');
+      const body = {
+        enabled: enabledBtn ? enabledBtn.classList.contains('on') : true,
+        paused: pausedBtn ? pausedBtn.classList.contains('on') : false,
+        max_per_day: Math.max(0, parseInt(document.getElementById('psMaxPerDay').value, 10) || 0),
+        quiet_start: document.getElementById('psQuietStart').value,
+        quiet_end: document.getElementById('psQuietEnd').value,
+        allow_topics: split(document.getElementById('psAllow').value),
+        block_topics: split(document.getElementById('psBlock').value)
+      };
+      _pApiPost('/proactive/settings', body).then(function () { toast('设置已保存'); loadProactivePanel(); }).catch(function (err) { _pToastFail(err, '保存失败'); });
+    }
+
+    /* ---------- 记忆参考 chip（SSE memory_used） ---------- */
+    function memUsedChipHtml(list) {
+      if (!list || !list.length) return '';
+      const items = list.map(function (m) { return '<li>' + _pEsc(m.content || '') + '</li>'; }).join('');
+      return '<div class="siu-mem-chip"><button class="siu-mem-chip-btn" type="button" data-pact="mem-chip-toggle">本次参考 ' + list.length + ' 条记忆</button>' +
+        '<div class="siu-mem-chip-list" hidden><ul>' + items + '</ul></div></div>';
+    }
+
+    /* ---------- 统一事件委托 ---------- */
+    document.addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-pact]');
+      if (!btn) return;
+      const pact = btn.dataset.pact;
+      const id = btn.dataset.id;
+      switch (pact) {
+        case 'mem-edit': _memEdit(id); break;
+        case 'mem-save': _memSave(id); break;
+        case 'mem-cancel-edit': loadMemoryPanel(); break;
+        case 'mem-history': _memHistory(id); break;
+        case 'mem-toggle-sens': _memToggleSens(id); break;
+        case 'mem-delete': _memDelete(id); break;
+        case 'mem-restore': _memRestore(id); break;
+        case 'mem-import-confirm': _memImportConfirm(); break;
+        case 'mem-import-cancel': closeModal(); break;
+        case 'mem-migrate-confirm': _memMigrateConfirm(); break;
+        case 'mem-migrate-cancel': closeModal(); break;
+        case 'pf-confirm': _pfConfirm(id); break;
+        case 'pf-correct': _pfCorrect(id); break;
+        case 'pf-correct-save': _pfCorrectSave(id); break;
+        case 'pf-correct-cancel': loadProfilePanel(); break;
+        case 'pf-delete': _pfDelete(id); break;
+        case 'pa-answer': _paAnswer(id); break;
+        case 'pa-skip': _paSkip(id); break;
+        case 'pa-mute': _paMute(btn); break;
+        case 'ps-switch': btn.classList.toggle('on'); break;
+        case 'ps-save': _psSave(); break;
+        case 'mem-chip-toggle': {
+          const chip = btn.closest('.siu-mem-chip');
+          const list = chip && chip.querySelector('.siu-mem-chip-list');
+          if (list) list.hidden = !list.hidden;
+          break;
+        }
+      }
+    });
+
+    // 表单控件 change 事件委托（重要度滑杆等）
+    document.addEventListener('change', function (e) {
+      const el = e.target.closest('[data-pact]');
+      if (!el) return;
+      if (el.dataset.pact === 'mem-imp') _memSetImportance(el.dataset.id, el.value);
+    });
+
+    // 全局注册表：供 switchView 按视图名懒加载，避免闭包作用域耦合
+    window.__siuPanels = {
+      loadMemoryPanel: loadMemoryPanel,
+      loadProfilePanel: loadProfilePanel,
+      loadProactivePanel: loadProactivePanel
+    };
     // 自动化验收钩子（只读/触发既有函数，不改变产品行为）
     window.__siuHarness = {
       consumePushQueue: consumePushQueue,

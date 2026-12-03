@@ -46,21 +46,19 @@ def _now_iso() -> str:
 
 
 def tokenize(text: Optional[str]) -> set:
-    """分词为集合：CJK 连续段拆 2-gram；ASCII 转小写 alnum 词。"""
+    """分词为集合：先抽取全文 CJK 字符（忽略 CJK 之间的空白，使
+    「实验 报告」与「实验报告」等价）拆 2-gram；ASCII 转小写 alnum 词。"""
     text = (text or "").lower()
     tokens: set = set()
-    for part in re.split(r"\s+", text.strip()):
-        if not part:
-            continue
-        cjk = _CJK_RE.findall(part)
-        if cjk:
-            if len(cjk) == 1:
-                tokens.add(cjk[0])
-            else:
-                for i in range(len(cjk) - 1):
-                    tokens.add(cjk[i] + cjk[i + 1])
-        for word in _ASCII_TOKEN_RE.findall(part):
-            tokens.add(word)
+    cjk = _CJK_RE.findall(text)
+    if cjk:
+        if len(cjk) == 1:
+            tokens.add(cjk[0])
+        else:
+            for i in range(len(cjk) - 1):
+                tokens.add(cjk[i] + cjk[i + 1])
+    for word in _ASCII_TOKEN_RE.findall(text):
+        tokens.add(word)
     return tokens
 
 
@@ -291,26 +289,15 @@ class MemoryStore:
 
     @staticmethod
     def _build_fts_query(query: str) -> str:
-        """把查询词转成 FTS5 MATCH 表达式：CJK 拆 bigram，ASCII 取整词，全部加引号。"""
-        tokens: List[str] = []
-        for part in re.split(r"\s+", (query or "").strip().lower()):
-            if not part:
-                continue
-            cjk = _CJK_RE.findall(part)
-            if cjk:
-                if len(cjk) == 1:
-                    tokens.append(cjk[0])
-                else:
-                    for i in range(len(cjk) - 1):
-                        tokens.append(cjk[i] + cjk[i + 1])
-            for word in _ASCII_TOKEN_RE.findall(part):
-                tokens.append(word)
+        """把查询词转成 FTS5 MATCH 表达式：bigram/整词之间用 OR 召回，
+        相关性由覆盖率在 Python 侧打分，避免 AND 硬过滤漏掉部分命中。"""
+        tokens = sorted(tokenize(query))
         safe = []
         for tok in tokens:
             tok = _FTS_SPECIAL_RE.sub("", tok)
             if tok:
                 safe.append('"%s"' % tok)
-        return " ".join(safe)
+        return " OR ".join(safe)
 
     # ------------------------- 公开 API ------------------------- #
 
@@ -510,9 +497,11 @@ class MemoryStore:
                 where.append("created_at <= ?")
                 args.append(until)
 
+            qset = tokenize(query)
             fts_query = self._build_fts_query(query)
-            candidates: Dict[int, sqlite3.Row] = {}
-            fts_hit = False
+            candidates: Dict[str, sqlite3.Row] = {}
+            fts_ids: set = set()
+            like_ids: set = set()
 
             if fts_query:
                 try:
@@ -524,39 +513,46 @@ class MemoryStore:
                     fts_rows = self._conn.execute(sql_fts, [fts_query] + args).fetchall()
                     for row in fts_rows:
                         candidates[row["memory_id"]] = row
-                    fts_hit = bool(fts_rows)
+                        fts_ids.add(row["memory_id"])
                 except sqlite3.OperationalError:
                     pass
 
-            # LIKE 宽匹配作为兜底/补充：任一词命中即纳入候选，避免 FTS AND
-            # 语义把只命中部分词的相关行漏掉。
+            # LIKE 按 token/bigram 逐个 OR 召回，作为 FTS 漏检补充；最终按
+            # memory_id 去重合并。
             sql_like = "SELECT * FROM memories WHERE " + " AND ".join(where)
             like_args = list(args)
-            like_terms = [p for p in re.split(r"\s+", (query or "").strip()) if p]
+            like_terms = sorted(qset)
             if like_terms:
                 clauses = " OR ".join(["content LIKE ?"] * len(like_terms))
                 sql_like += " AND (" + clauses + ")"
                 like_args += ["%" + t + "%" for t in like_terms]
             for row in self._conn.execute(sql_like, like_args).fetchall():
                 candidates.setdefault(row["memory_id"], row)
+                like_ids.add(row["memory_id"])
 
-            strategy = "hybrid" if fts_hit else ("like" if candidates else "like")
+            if fts_ids and like_ids:
+                strategy = "fts5+like"
+            elif fts_ids:
+                strategy = "fts5"
+            elif like_ids:
+                strategy = "like"
+            else:
+                strategy = "like"
             candidates = list(candidates.values())
 
-            qset = tokenize(query)
             scored: List[Dict[str, Any]] = []
             for row in candidates:
                 d = self._row_to_dict(row)
-                rel = jaccard(qset, tokenize(d["content"])) if qset else 0.5
-                ent = jaccard(qset, set(d.get("related_entities") or []))
-                rel = min(1.0, rel + 0.15 * ent)
+                row_tokens = tokenize(d["content"])
+                # 相关性 = 命中 query bigram/词数 ÷ query 总数（覆盖率 0..1）。
+                coverage = (len(qset & row_tokens) / len(qset)) if qset else 0.5
                 importance = float(d["importance"])
                 recency = _recency_score(d["created_at"])
                 freq = min(1.0, int(d["access_count"]) / 5.0)
                 d["_score"] = (
-                    0.55 * rel + 0.25 * importance + 0.10 * recency + 0.10 * freq
+                    0.55 * coverage + 0.25 * importance + 0.10 * recency + 0.10 * freq
                 )
-                d["_rel"] = rel
+                d["_rel"] = coverage
                 scored.append(d)
 
             scored.sort(key=lambda x: x["_score"], reverse=True)

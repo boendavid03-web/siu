@@ -237,5 +237,93 @@ class TestProactiveEngine(unittest.TestCase):
         self.assertEqual(q["answered"], [])
 
 
+    # -- 候选落库闭环（generate -> queue -> answer） --------------------------
+
+    def test_generate_candidates_persists_to_queue(self):
+        pe, _ = _make_engine(self.db, "user_a", FakeMemoryStore())
+        cands = pe.generate_candidates(now=NOON)
+        self.assertTrue(cands)
+
+        q = pe.queue()
+        pending_ids = {p["qid"] for p in q["pending"]}
+        # 生成的候选全部出现在 pending 队列里
+        for c in cands:
+            self.assertIn(c["id"], pending_ids)
+
+        # 队列记录带真实落库字段
+        first = q["pending"][0]
+        for field in ("created_at", "why", "expected_update", "score", "score_parts"):
+            self.assertIn(field, first)
+
+    def test_generate_candidates_idempotent(self):
+        pe, _ = _make_engine(self.db, "user_a", FakeMemoryStore())
+        pe.generate_candidates(now=NOON)
+        pending_first = pe.queue()["pending"]
+        count_first = len(pending_first)
+        self.assertGreater(count_first, 0)
+
+        pe.generate_candidates(now=NOON)
+        pending_second = pe.queue()["pending"]
+        self.assertEqual(len(pending_second), count_first)
+
+        # 同一 (topic, question) 指纹不重复插入
+        fingerprints = [(p["topic"], p["question"]) for p in pending_second]
+        self.assertEqual(len(fingerprints), len(set(fingerprints)))
+
+    def test_answer_idempotent_no_duplicate_memory(self):
+        mem = FakeMemoryStore()
+        pe, _ = _make_engine(self.db, "user_a", mem)
+        cands = pe.generate_candidates(now=NOON)
+        qid = cands[0]["id"]
+
+        first = pe.answer(qid, "第一次回答")
+        self.assertFalse(first["already_answered"])
+        self.assertEqual(len(first["saved_memory_ids"]), 1)
+        self.assertEqual(len(mem.added), 1)
+
+        # 重复回答同一 qid：不再写记忆、不再同步画像
+        second = pe.answer(qid, "重复回答")
+        self.assertTrue(second["already_answered"])
+        self.assertEqual(second["saved_memory_ids"], [])
+        self.assertEqual(second["profile_updates"], [])
+        self.assertEqual(len(mem.added), 1)
+
+
+    # -- queue 条目对外形状：id 为主键，qid 为兼容别名 ------------------------
+
+    def test_queue_items_use_id_shape(self):
+        pe, _ = _make_engine(self.db, "user_a", FakeMemoryStore())
+        pe.generate_candidates(now=NOON)
+
+        pending = pe.queue()["pending"]
+        self.assertTrue(pending)
+        first = pending[0]
+        # 必备对外字段
+        for field in ("id", "question", "why", "topic", "expected_update",
+                      "score", "score_parts", "type", "created_at", "status"):
+            self.assertIn(field, first)
+        self.assertEqual(first["id"], first["qid"])
+        self.assertEqual(first["status"], "pending")
+
+        # 用条目 id 回答能成功闭环
+        res = pe.answer(first["id"], "队列条目闭环回答")
+        self.assertFalse(res["already_answered"])
+
+        answered = pe.queue()["answered"]
+        self.assertTrue(answered)
+        ans = answered[0]
+        self.assertIn("id", ans)
+        self.assertEqual(ans["id"], ans["qid"])
+        self.assertEqual(ans["status"], "answered")
+
+    def test_muted_entries_keep_topic_shape(self):
+        pe, _ = _make_engine(self.db, "user_a", FakeMemoryStore())
+        pe.mute_topic("role", days=30)
+        muted = pe.queue()["muted"]
+        self.assertEqual(len(muted), 1)
+        self.assertEqual(muted[0]["topic"], "role")
+        self.assertIn("until_at", muted[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

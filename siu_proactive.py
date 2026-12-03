@@ -482,21 +482,20 @@ class ProactiveEngine:
         now = now or datetime.now()
         if now.tzinfo is not None:
             now = now.replace(tzinfo=None)
-        candidates = []
-        candidates += self._candidates_from_gaps(now)
-        candidates += self._candidates_from_stale(now)
-        candidates += self._candidates_from_long_goals(now)
-        candidates += self._candidates_from_memory(now)
+        raw = []
+        raw += self._candidates_from_gaps(now)
+        raw += self._candidates_from_stale(now)
+        raw += self._candidates_from_long_goals(now)
+        raw += self._candidates_from_memory(now)
 
         # 主题黑白名单 / 静音主题在候选生成阶段即过滤，select_next 仍会复核
         settings = self.settings()
-        eligible = []
-        for c in candidates:
-            allowed, _ = self._topic_allowed(c["topic"], settings)
-            if allowed:
-                eligible.append(c)
-        eligible.sort(key=lambda c: c["score"], reverse=True)
-        return eligible
+        eligible = [c for c in raw if self._topic_allowed(c["topic"], settings)[0]]
+
+        # 生成即落库为 pending（幂等）；返回队列里真实存在的记录
+        persisted = self._persist_pending(eligible)
+        persisted.sort(key=lambda r: r["score"], reverse=True)
+        return [self._row_to_candidate(r) for r in persisted]
 
     # ------------------------------------------------------------------
     # 过滤规则
@@ -557,18 +556,50 @@ class ProactiveEngine:
     # ------------------------------------------------------------------
 
     def _persist_pending(self, candidates):
+        """把候选落库为 pending 记录，返回持久化后的行 dict 列表。
+
+        幂等规则（指纹 = ``(user_id, topic, question)``）：
+          - 指纹已存在且为 ``pending``：复用原行，只刷新评分 / 说明，不重复插入；
+          - 指纹已存在且为 ``answered / skipped``：同一问题不再生成；
+          - 不存在：插入新的 pending 行。
+        """
+        persisted = []
         with self._lock:
             conn = self._connect()
             for c in candidates:
-                exists = conn.execute(
+                row = conn.execute(
                     """
-                    SELECT qid, status FROM proactive_questions
+                    SELECT qid, status, created_at FROM proactive_questions
                     WHERE user_id = ? AND topic = ? AND question = ?
                     """,
                     (self.user_id, c["topic"], c["question"]),
                 ).fetchone()
-                if exists is not None:
+                if row is not None:
+                    if row["status"] in ("answered", "skipped"):
+                        continue  # 已回答 / 已跳过的同一问题不再生成
+                    # 复用既有 pending 行，刷新规则评分与说明
+                    conn.execute(
+                        """
+                        UPDATE proactive_questions
+                           SET why = ?, expected_update = ?, type = ?,
+                               score = ?, score_parts = ?
+                         WHERE qid = ? AND user_id = ?
+                        """,
+                        (
+                            c["why"],
+                            json.dumps(c["expected_update"], ensure_ascii=False),
+                            c["type"], c["score"],
+                            json.dumps(c["score_parts"], ensure_ascii=False),
+                            row["qid"], self.user_id,
+                        ),
+                    )
+                    fresh = conn.execute(
+                        "SELECT * FROM proactive_questions WHERE qid = ?",
+                        (row["qid"],),
+                    ).fetchone()
+                    persisted.append(self._row_to_dict(fresh))
                     continue
+
                 conn.execute(
                     """
                     INSERT INTO proactive_questions
@@ -584,7 +615,13 @@ class ProactiveEngine:
                         c["_created_at"],
                     ),
                 )
+                fresh = conn.execute(
+                    "SELECT * FROM proactive_questions WHERE qid = ?",
+                    (c["id"],),
+                ).fetchone()
+                persisted.append(self._row_to_dict(fresh))
             conn.commit()
+        return persisted
 
     @staticmethod
     def _row_to_dict(row):
@@ -599,6 +636,37 @@ class ProactiveEngine:
         except (ValueError, TypeError):
             d["score_parts"] = {}
         return d
+
+    @staticmethod
+    def _row_to_candidate(row):
+        """持久化行 -> 对外候选 dict（带 id / created_at / why / expected_update /
+        score / score_parts 等真实落库字段）。"""
+        return {
+            "id": row["qid"],
+            "question": row["question"],
+            "why": row["why"],
+            "topic": row["topic"],
+            "expected_update": row.get("expected_update") or {},
+            "score": row["score"],
+            "score_parts": row.get("score_parts") or {},
+            "type": row["type"],
+            "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _row_to_queue_item(row):
+        """队列条目对外形状：候选字段 + ``status``；``qid`` 作为兼容别名保留。
+
+        前端 / 契约统一使用 ``id`` 取条目；``qid`` 仅为兼容旧调用方。
+        """
+        d = ProactiveEngine._row_to_dict(row)
+        item = ProactiveEngine._row_to_candidate(d)
+        item["status"] = d["status"]
+        item["qid"] = d["qid"]
+        for k in ("answer", "answered_at", "asked_on", "ask_count"):
+            if k in d:
+                item[k] = d[k]
+        return item
 
     # ------------------------------------------------------------------
     # 对外：选下一个问题
@@ -620,17 +688,20 @@ class ProactiveEngine:
             return {"candidate": None, "reason": "daily_quota_exhausted"}
 
         candidates = self.generate_candidates(now)
-        self._persist_pending(candidates)
 
         chosen = None
         for c in candidates:
-            allowed, reason = self._topic_allowed(c["topic"], settings)
+            allowed, _reason = self._topic_allowed(c["topic"], settings)
             if allowed:
                 chosen = c
                 break
-            c["_reject_reason"] = reason
 
         if chosen is None:
+            return {"candidate": None, "reason": "no_eligible_candidate"}
+
+        # 复核选中项仍是队列里的真实记录
+        row = self._load_question(chosen["id"])
+        if row is None:
             return {"candidate": None, "reason": "no_eligible_candidate"}
 
         with self._lock:
@@ -641,10 +712,10 @@ class ProactiveEngine:
                    SET asked_on = ?, ask_count = ask_count + 1
                  WHERE user_id = ? AND qid = ?
                 """,
-                (_today(now), self.user_id, chosen["id"]),
+                (_today(now), self.user_id, row["qid"]),
             )
             conn.commit()
-        return {"candidate": chosen, "reason": "ok"}
+        return {"candidate": self._row_to_candidate(row), "reason": "ok"}
 
     # ------------------------------------------------------------------
     # 对外：回答 / 跳过 / 静音 / 队列
@@ -663,6 +734,15 @@ class ProactiveEngine:
         question = self._load_question(qid)
         if question is None:
             raise KeyError("问题不存在或不属于当前用户: %s" % qid)
+
+        # 幂等：已回答过的问题不重复写记忆、不重复同步画像
+        if question["status"] == "answered":
+            return {
+                "saved_memory_ids": [],
+                "profile_updates": [],
+                "already_answered": True,
+            }
+
         answer_text = "" if answer_text is None else str(answer_text)
         settings = self.settings()
         do_auto_save = settings["auto_save"] if auto_save is None else bool(auto_save)
@@ -711,7 +791,11 @@ class ProactiveEngine:
             )
             conn.commit()
 
-        return {"saved_memory_ids": saved_memory_ids, "profile_updates": profile_updates}
+        return {
+            "saved_memory_ids": saved_memory_ids,
+            "profile_updates": profile_updates,
+            "already_answered": False,
+        }
 
     def skip(self, qid):
         question = self._load_question(qid)
@@ -759,7 +843,7 @@ class ProactiveEngine:
         grouped = {"pending": [], "answered": [], "skipped": []}
         for r in rows:
             d = self._row_to_dict(r)
-            grouped.setdefault(d["status"], []).append(d)
+            grouped.setdefault(d["status"], []).append(self._row_to_queue_item(r))
         muted = [self._row_to_dict(r) for r in mute_rows]
         return {
             "pending": grouped.get("pending", []),

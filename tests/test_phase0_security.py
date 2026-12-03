@@ -154,7 +154,40 @@ class Phase0SecurityTest(unittest.TestCase):
         self.assertIn("</untrusted_document>", block)
         self.assertTrue(status[0]["ok"])
 
-    # ---------- 7. 标记校验接口 ----------
+    # ---------- 9. 既有功能不退化（登录后旧接口仍可用） ----------
+    def test_legacy_endpoints_still_work_after_login(self):
+        for path in ("/fs/status", "/persona/config", "/rain/status", "/autostart",
+                     "/push/queue", "/config", "/health"):
+            code, j = self.server.request(path, token=self.t1)
+            self.assertEqual(code, 200, "%s 登录后应 200，实际 %s %s" % (path, code, j))
+        code, j = self.server.request("/fs/log", token=self.t1)
+        self.assertEqual(code, 200)
+
+    # ---------- 7. 本机托盘的只读放行（三重条件） ----------
+    def test_tray_push_queue_exception(self):
+        qpath = self.mod.PUSH_QUEUE_PATH
+        qpath.write_text(json.dumps({"last": {}, "items": [
+            {"id": "pa", "user_id": self.u1["id"], "board": "work", "text": "甲"},
+            {"id": "pb", "user_id": self.u2["id"], "board": "work", "text": "乙"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        # (a) 没有心跳文件：即使带 X-SIU-Tray 也 401
+        (self.mod.TRAY_ALIVE_PATH).unlink(missing_ok=True)
+        code, _ = self.server.request("/push/queue", headers={"X-SIU-Tray": "1"})
+        self.assertEqual(code, 401)
+        # (b) 心跳文件在 + X-SIU-Tray: 1 → 托盘拿到全部条目
+        (self.mod.TRAY_ALIVE_PATH).write_text("1", encoding="utf-8")
+        code, j = self.server.request("/push/queue", headers={"X-SIU-Tray": "1"})
+        self.assertEqual(code, 200, j)
+        self.assertEqual(len(j["items"]), 2)
+        # (c) 心跳在但没带 X-SIU-Tray → 仍然是 401
+        code, _ = self.server.request("/push/queue")
+        self.assertEqual(code, 401)
+        # (d) 托盘只放行 /push/queue，其他私有路径仍然 401
+        code, _ = self.server.request("/state", headers={"X-SIU-Tray": "1"})
+        self.assertEqual(code, 401)
+        (self.mod.TRAY_ALIVE_PATH).unlink(missing_ok=True)
+
+    # ---------- 8. 标记校验接口 ----------
     def test_markers_endpoint(self):
         text = ('收到。[[SIU_MEMORY {"text":"在读世界模型论文","section":"方向"}]]'
                 '[[SIU_TASK {"title":""}]]'

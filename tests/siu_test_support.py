@@ -76,18 +76,18 @@ class LiveServer:
     def base(self):
         return "http://127.0.0.1:%d" % self.port
 
-    def request(self, path, *, method="GET", body=None, token=None, raw=False):
+    def request(self, path, *, method="GET", body=None, token=None, raw=False, headers=None):
         data = None
-        headers = {}
+        hdrs = dict(headers or {})
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
+            hdrs["Content-Type"] = "application/json"
         if token:
-            headers["X-SIU-Token"] = token
+            hdrs["X-SIU-Token"] = token
         # 路径里的中文查询参数需要百分号编码（http.client 只接受 ASCII 请求行）
         from urllib.parse import quote
         safe = path if path.isascii() else quote(path, safe="/?=&:")
-        req = urllib.request.Request(self.base + safe, data=data, headers=headers, method=method)
+        req = urllib.request.Request(self.base + safe, data=data, headers=hdrs, method=method)
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
                 payload = resp.read()

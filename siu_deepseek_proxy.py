@@ -3451,6 +3451,53 @@ def _proactive_engine(user_id: str):
 
 MEMORY_TYPES = ("semantic", "episodic", "preference", "goal", "task", "reflection", "interaction")
 
+# 记忆 → 画像维度的投影规则（只做"搬运 + 标注来源"，不做无依据推断）
+_MEMORY_TO_DIMENSION = {
+    "goal": "goal_long",
+    "preference": "interaction_pref",
+    "task": "project",
+    "episodic": "experience",
+    "reflection": "idea",
+    "semantic": "interest_long",
+}
+
+
+def _project_memories_to_profile(um, store, limit: int = 60) -> int:
+    """把记忆投影成画像条目（source=memory，confirmed=False），返回新增/更新条数。
+
+    只在画像还没有同 key 条目时写入，避免每次刷新都覆盖用户已确认的版本。
+    """
+    try:
+        rows = (store.list(status="active", limit=limit) or {}).get("items") or []
+    except Exception:  # noqa: BLE001
+        return 0
+    existing = set()
+    try:
+        for dim, items in (um.snapshot().get("dimensions") or {}).items():
+            for it in items:
+                existing.add((dim, str(it.get("key") or "")))
+    except Exception:  # noqa: BLE001
+        pass
+    changed = 0
+    for r in rows:
+        content = str(r.get("content") or "").strip()
+        if not content:
+            continue
+        dim = _MEMORY_TO_DIMENSION.get(str(r.get("memory_type") or ""), "interest_long")
+        key = content[:24]
+        if (dim, key) in existing:
+            continue
+        try:
+            um.upsert(dim, key, content, source="memory",
+                      memory_ids=[r.get("memory_id")],
+                      confidence=_clamp01(r.get("confidence"), 0.6),
+                      confirmed=False)
+            existing.add((dim, key))
+            changed += 1
+        except Exception:  # noqa: BLE001
+            continue
+    return changed
+
 
 def _clamp01(value, default: float) -> float:
     """把请求里的 0..1 数值夹紧；非法值回落默认，避免 NaN/越界写进记忆重要度。"""
@@ -3749,11 +3796,27 @@ class Handler(BaseHTTPRequestHandler):
         return content, calls, finish, uniq[:12], saw_done
 
     # ---------- 路由 ----------
+    def _tray_mode(self) -> bool:
+        """本机托盘进程的只读放行：三重条件同时满足才算。
+        1) 请求头 X-SIU-Tray: 1（网页跨源带自定义头会被预检拦下，且 CORS 白名单不含该头）
+        2) 来源是本机回环（无 Origin，或 Origin 为 localhost/127.0.0.1）
+        3) 托盘心跳文件 siu_tray.alive 在 120 秒内更新过
+        只用于 GET /push/queue：托盘要在页面关闭时也能弹推送。"""
+        if str(self.headers.get("X-SIU-Tray") or "") != "1":
+            return False
+        if not self._request_is_local():
+            return False
+        try:
+            return TRAY_ALIVE_PATH.exists() and (time.time() - TRAY_ALIVE_PATH.stat().st_mtime) < 120
+        except OSError:
+            return False
+
     def do_GET(self):
         path = self.path.split("?")[0]
         # 统一鉴权闸门：非公开路径必须先登录，否则一律 401，避免本机其他账号/其他网页读取私人数据。
+        # 唯一例外：本机托盘的只读 /push/queue（见 _tray_mode 的三重条件）。
         if path not in _PUBLIC_GET and not path.startswith(_PUBLIC_GET_PREFIXES):
-            if not _session_user(self.headers):
+            if not _session_user(self.headers) and not (path == "/push/queue" and self._tray_mode()):
                 self._json(401, {"ok": False, "error": "请先登录"})
                 return
         if path == "/":
@@ -3840,13 +3903,19 @@ class Handler(BaseHTTPRequestHandler):
             items = [it for it in items if isinstance(it, dict) and _push_owner(it) == uid]
             self._json(200, {"ok": True, "items": items})
         elif path == "/push/queue":
+            tray = self._tray_mode()
             uid = str((_session_user(self.headers) or {}).get("id") or "")
             with PUSH_LOCK:
                 queue = _read_json(PUSH_QUEUE_PATH, {"last": {}, "items": []})
-                items = [it for it in (queue.get("items") or [])
-                         if isinstance(it, dict) and _push_owner(it) == uid]
-                last = {k: v for k, v in (queue.get("last") or {}).items()
-                        if "|" not in str(k) or str(k).split("|", 1)[0] == uid}
+                if tray:
+                    # 托盘是本机桌面进程，负责整机通知：返回全部条目（历史行为）
+                    items = [it for it in (queue.get("items") or []) if isinstance(it, dict)]
+                    last = queue.get("last") or {}
+                else:
+                    items = [it for it in (queue.get("items") or [])
+                             if isinstance(it, dict) and _push_owner(it) == uid]
+                    last = {k: v for k, v in (queue.get("last") or {}).items()
+                            if "|" not in str(k) or str(k).split("|", 1)[0] == uid}
             self._json(200, {"ok": True, "items": items, "last": last})
         elif path == "/autostart":
             st = autostart_state()
@@ -3964,6 +4033,13 @@ class Handler(BaseHTTPRequestHandler):
             if not um:
                 self._json(503, {"ok": False, "error": err})
                 return
+            # 把记忆投影成画像（source=memory、未确认），保证面板有真实内容而不是空壳
+            store, _merr = self._cognitive(_memory_store, uid)
+            if store:
+                try:
+                    _project_memories_to_profile(um, store)
+                except Exception as e:  # noqa: BLE001
+                    sys.stderr.write("[profile] 记忆投影失败（忽略）：%r\n" % (e,))
             self._json(200, {"ok": True, **um.snapshot()})
         elif path == "/profile/history":
             uid = str((_session_user(self.headers) or {}).get("id") or "")
@@ -4001,6 +4077,11 @@ class Handler(BaseHTTPRequestHandler):
             if not pe:
                 self._json(503, {"ok": False, "error": err})
                 return
+            # 进入面板时先按当前画像/记忆补一轮候选（幂等，已有 pending 不会重复），保证队列不是永远空的
+            try:
+                pe.generate_candidates()
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write("[proactive] 生成候选失败（忽略）：%r\n" % (e,))
             self._json(200, {"ok": True, **pe.queue()})
         elif path == "/proactive/next":
             uid = str((_session_user(self.headers) or {}).get("id") or "")
@@ -4008,6 +4089,10 @@ class Handler(BaseHTTPRequestHandler):
             if not pe:
                 self._json(503, {"ok": False, "error": err})
                 return
+            try:
+                pe.generate_candidates()
+            except Exception:  # noqa: BLE001
+                pass
             sel = pe.select_next()
             self._json(200, {"ok": True, "candidate": (sel or {}).get("candidate"),
                              "reason": (sel or {}).get("reason", "")})
@@ -5001,7 +5086,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not pe:
                     self._json(503, {"ok": False, "error": err})
                     return
-                self._json(200, {"ok": bool(pe.skip(str(data.get("qid") or "")))})
+                try:
+                    done = bool(pe.skip(str(data.get("qid") or "")))
+                except KeyError as e:
+                    self._json(404, {"ok": False, "error": str(e)[:120]})
+                    return
+                self._json(200, {"ok": done})
                 return
             if path == "/proactive/mute":
                 pe, err = self._cognitive(_proactive_engine, uid)

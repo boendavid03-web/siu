@@ -613,7 +613,8 @@ def open_pyside(start_hidden=False):
         def _poll_pushes():
             _touch_alive()
             try:
-                with urllib.request.urlopen(PUSH_QUEUE_URL, timeout=3) as resp:
+                req = urllib.request.Request(PUSH_QUEUE_URL, headers={"X-SIU-Tray": "1"})
+                with urllib.request.urlopen(req, timeout=3) as resp:
                     items = (json.loads(resp.read().decode("utf-8")) or {}).get("items") or []
             except Exception:
                 return

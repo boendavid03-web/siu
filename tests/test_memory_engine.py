@@ -220,6 +220,54 @@ class MemoryEngineTest(unittest.TestCase):
         self.assertLess(ids.index(fresh["memory_id"]), ids.index(stale["memory_id"]),
                         "新鲜行必须排在陈旧行之前")
 
+    # 8. 带空格 CJK 记录：无空格查询「实验报告」必须召回 --------------------- #
+    def test_spaced_cjk_recalled_by_unspaced_query(self):
+        spaced = self.store.add(
+            "reflection", "普通记录 课程 实验 报告 作业 复习", dedupe=False
+        )
+        res = self.store.search("实验报告", limit=20)
+        ids = [i["memory_id"] for i in res["items"]]
+        self.assertIn(spaced["memory_id"], ids,
+                      "「实验报告」必须命中带空格的「实验 报告」记录")
+
+    # 9. 纯英文查询正常召回 ------------------------------------------------- #
+    def test_english_query_recall(self):
+        en = self.store.add(
+            "semantic",
+            "The world model predicts next states in robot navigation tasks",
+            dedupe=False,
+        )
+        res = self.store.search("world model", limit=20)
+        ids = [i["memory_id"] for i in res["items"]]
+        self.assertIn(en["memory_id"], ids, "英文查询 world model 必须命中英文记录")
+
+    # 10. 覆盖率排序：全匹配条目排在部分匹配之前 ---------------------------- #
+    def test_coverage_ranking_full_before_partial(self):
+        full = self.store.add("semantic", "具身智能 世界模型 调研笔记",
+                              importance=0.5)
+        partial = self.store.add("semantic", "世界模型 综述阅读",
+                                 importance=0.5)
+        res = self.store.search("具身智能 世界模型", limit=20)
+        ids = [i["memory_id"] for i in res["items"]]
+        self.assertIn(full["memory_id"], ids)
+        self.assertIn(partial["memory_id"], ids)
+        self.assertLess(ids.index(full["memory_id"]), ids.index(partial["memory_id"]),
+                        "全匹配条目覆盖率更高，必须排在部分匹配之前")
+
+    # 11. 短词「具身智能」仍命中且 top1 不变 ------------------------------- #
+    def test_short_cjk_query_top1_unchanged(self):
+        t1 = self.store.add(
+            "semantic",
+            "具身智能中的世界模型用于预测动作后的环境状态变化",
+            importance=0.95,
+        )
+        self.store.add("semantic", "研究世界模型在具身智能导航任务中的应用",
+                       importance=0.5)
+        res = self.store.search("具身智能", limit=20)
+        ids = [i["memory_id"] for i in res["items"]]
+        self.assertIn(t1["memory_id"], ids)
+        self.assertEqual(ids[0], t1["memory_id"], "短词查询 top1 仍应为最相关条目")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
