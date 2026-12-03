@@ -3913,17 +3913,16 @@ class Handler(BaseHTTPRequestHandler):
             if not pol["allow_memory"]:
                 payload_eff["use_memory"] = False
             participating = None
-            mtype_by_id = {}
-            if store is not None:
-                try:
-                    ids = (store.list(status="active", limit=1000) or {}).get("items") or []
-                    participating = {str(r.get("memory_id")) for r in ids
-                                     if r.get("usage_enabled", True)}
-                    mtype_by_id = {str(r.get("memory_id")): str(r.get("memory_type") or "")
-                                   for r in ids}
-                except Exception:  # noqa: BLE001
-                    participating = None
-                    mtype_by_id = {}
+            # 来源策略：不依赖固定条数的 list 窗口；builder 会用 get_many 逐 ID 取。
+            # store 不可用时 policy 仍会 fail-closed（有来源 → 拒绝）。
+            provenance_policy = None
+            try:
+                provenance_policy = siu_context.ProvenancePolicy(
+                    store, allowed_types=pol["memory_types"],
+                    privacy=_ContextPrivacy(pol["sensitivity"]),
+                    local_model=local_model)
+            except Exception:  # noqa: BLE001 构造失败 → 走 check_entry 的严格默认
+                provenance_policy = None
 
             ctx = siu_context.build_context(
                 {**payload_eff, "messages": messages},
@@ -3931,7 +3930,7 @@ class Handler(BaseHTTPRequestHandler):
                 privacy=_ContextPrivacy(pol["sensitivity"]),
                 allowed_types=pol["memory_types"],
                 participating_memory_ids=participating,
-                memory_type_by_id=mtype_by_id)
+                provenance=provenance_policy)
             result["system_extra"] = ctx.system_extra or ""
             result["context_used"] = ctx.context_used or {}
             result["blocked"] = list(ctx.blocked or [])

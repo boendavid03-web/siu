@@ -155,10 +155,11 @@ def _split_chunks(text: str, size: int = 8):
     return [text[i : i + size] for i in range(0, len(text), size)] or [""]
 
 
-def build_server(port: int = 0) -> ThreadingHTTPServer:
+def build_server(port: int = 0, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+    """host 可传 0.0.0.0：用于"非回环地址但不是真实远程"的隐私测试。"""
     capture = _Capture()
     handler = type("MockHandler", (_Handler,), {"capture": capture})
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server = ThreadingHTTPServer((host, port), handler)
     server.capture = capture  # type: ignore[attr-defined]
     return server
 
@@ -166,8 +167,9 @@ def build_server(port: int = 0) -> ThreadingHTTPServer:
 class MockLLM:
     """可直接 with 使用的 mock 模型服务。"""
 
-    def __init__(self, port: int = 0, reply: str = "（mock 回复）") -> None:
-        self.server = build_server(port)
+    def __init__(self, port: int = 0, reply: str = "（mock 回复）",
+                 host: str = "127.0.0.1") -> None:
+        self.server = build_server(port, host)
         self.capture = self.server.capture  # type: ignore[attr-defined]
         self.capture.reply = reply
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

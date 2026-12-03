@@ -401,6 +401,35 @@ class MemoryStore:
                 return None
             return self._row_to_dict(row)
 
+    def get_many(self, memory_ids) -> Dict[str, Dict[str, Any]]:
+        """按 ID 批量取（含已删除/已替代），用于来源权限判定。
+
+        与 ``get()`` 不同：不隐藏 deleted（调用方需要区分"不存在"与"已删除"）。
+        不设条数上限，按 SQL IN 分块查询，避免依赖固定 list 窗口。
+        """
+        ids = []
+        seen = set()
+        for x in memory_ids or []:
+            s = str(x or "").strip()
+            if s and s not in seen:
+                seen.add(s)
+                ids.append(s)
+        if not ids:
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        with self._lock:
+            conn = self._conn
+            for i in range(0, len(ids), 400):
+                chunk = ids[i:i + 400]
+                marks = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    "SELECT * FROM memories WHERE user_id = ? AND memory_id IN (%s)" % marks,
+                    [self.user_id] + chunk,
+                ).fetchall()
+                for row in rows:
+                    out[str(row["memory_id"])] = self._row_to_dict(row)
+        return out
+
     def update(
         self,
         memory_id: str,

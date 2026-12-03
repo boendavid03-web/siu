@@ -9435,22 +9435,14 @@ h1, h2, h3, p, strong, small, li,
     // 只有后端明确没有该端点时才退回旧行为，并在提示里说清楚。
     function _pvSetUsage(mid, enabled) {
       const want = enabled !== false && String(enabled) !== '0';
-      const legacy = function (err) {
+      // 2.1.1：不再用软删除模拟"禁止参与"。后端不支持就明确报错，不改任何状态。
+      const unsupported = function (err) {
         const msg = (err && err.message) || String(err);
-        if (!/HTTP 40[45]|not found|未知接口/i.test(msg)) { _pToastFail(err, '设置失败'); return; }
-        const path = want ? '/memory/restore' : '/memory/delete';
-        _pApiPost(path, { memory_id: mid }).then(function () {
-          if (want) {
-            const i = privacyPrefs.excluded.indexOf(mid);
-            if (i >= 0) privacyPrefs.excluded.splice(i, 1);
-          } else if (privacyPrefs.excluded.indexOf(mid) < 0) {
-            privacyPrefs.excluded.push(mid);
-          }
-          savePrivacyPrefs();
-          toast(want ? '已恢复参与（旧版兼容：走 /memory/restore）' : '已禁止参与（旧版兼容：走 /memory/delete 软删除）');
-          loadPrivacyPanel();
-          _refreshMemoryPanels();
-        }).catch(function (e2) { _pToastFail(e2, '设置失败'); });
+        if (/HTTP 40[45]|not found|未知接口/i.test(msg)) {
+          toast('当前后端版本不支持"禁止参与"（缺少 /memory/usage），请升级后端后再操作；本条记忆未做任何修改');
+          return;
+        }
+        _pToastFail(err, '设置失败');
       };
       _pApiPost('/memory/usage', { memory_id: mid, enabled: want }).then(function (j) {
         const m = (j && j.memory) || {};
@@ -9459,7 +9451,7 @@ h1, h2, h3, p, strong, small, li,
           : '已禁止参与：记忆仍保留，只是不再进入模型上下文');
         loadPrivacyPanel();
         _refreshMemoryPanels();
-      }).catch(legacy);
+      }).catch(unsupported);
     }
     function _pvOpenMemory(mid) {
       switchView('memory');
@@ -9907,28 +9899,21 @@ h1, h2, h3, p, strong, small, li,
     function _pfDeny(eid, dim) {
       const card = document.querySelector('[data-eid="' + eid + '"]');
       const value = card ? (card.querySelector('.siu-profile-value') || {}).textContent || '' : '';
-      const legacy = function (err) {
+      // 2.1.1：不再用本地账本 + /profile/delete 冒充否认，后端不支持就明确报错。
+      const unsupported = function (err) {
         const msg = (err && err.message) || String(err);
-        if (!/HTTP 40[45]|not found|未知接口/i.test(msg)) { _pToastFail(err, '否认失败'); return; }
-        _pApiPost('/profile/delete', { entry_id: eid, reason: 'user' }).then(function () {
-          privacyPrefs.deniedProfile.push({
-            entry_id: eid,
-            dimension: dim || (card && card.dataset.dim) || '',
-            key: String(value).slice(0, 24),
-            value: value,
-            at: new Date().toISOString()
-          });
-          savePrivacyPrefs();
-          toast('已否认（旧版兼容：仅本机账本兜底，请尽快升级后端）');
-          loadProfilePanel();
-        }).catch(function (e2) { _pToastFail(e2, '否认失败'); });
+        if (/HTTP 40[45]|not found|未知接口/i.test(msg)) {
+          toast('当前后端版本不支持持久化否认（缺少 /profile/deny），请升级后端；本条画像未做任何修改');
+          return;
+        }
+        _pToastFail(err, '否认失败');
       };
       _pApiPost('/profile/deny', { entry_id: eid, reason: 'user' }).then(function (j) {
         const d = (j && j.denied) || {};
         // 本地账本不写：真假以后端 snapshot.denied 为准
         toast('已否认' + (d.dimension ? '（' + (PROFILE_DIM_LABELS[d.dimension] || d.dimension) + '）' : '') + '，刷新或换浏览器都不会复活');
         loadProfilePanel();
-      }).catch(legacy);
+      }).catch(unsupported);
     }
     function _pfDelete(eid) {
       _pfDeny(eid, '');
@@ -9944,13 +9929,7 @@ h1, h2, h3, p, strong, small, li,
       }).catch(function (err) {
         const msg = (err && err.message) || '未知错误';
         if (/HTTP 40[45]|not found/i.test(msg)) {
-          // 后端还没有该端点：只在本机挡住这类推断的展示，明确告知
-          const i = privacyPrefs.blockedDims.indexOf(dim);
-          if (next && i < 0) privacyPrefs.blockedDims.push(dim);
-          if (!next && i >= 0) privacyPrefs.blockedDims.splice(i, 1);
-          savePrivacyPrefs();
-          toast('后端暂无 /profile/suppress，已先在本机' + (next ? '屏蔽' : '恢复') + '该类推断');
-          loadProfilePanel();
+          toast('当前后端版本不支持禁止推断（缺少 /profile/suppress），请升级后端；本次未修改');
         } else {
           _pToastFail(err, next ? '禁止失败' : '恢复失败');
         }
@@ -10132,7 +10111,7 @@ h1, h2, h3, p, strong, small, li,
       }).catch(function (err) {
         const msg = (err && err.message) || '';
         if (/HTTP 40[04]|not found/i.test(msg)) {
-          _pApiPost('/proactive/mute', { topic: topic, days: 3650 }).then(function () { toast('已静音该主题（旧版兼容：3650 天）'); loadProactivePanel(); }).catch(function (e2) { _pToastFail(e2, '静音失败'); });
+          toast('当前后端版本不支持永久静音（缺少 permanent），请升级后端；本次未静音');
         } else {
           _pToastFail(err, '静音失败');
         }

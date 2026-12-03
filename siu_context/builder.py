@@ -10,6 +10,17 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from .provenance import (
+    R_DELETED,
+    R_DISABLED,
+    R_ERROR,
+    R_MISSING,
+    R_PRIVACY,
+    R_TYPE,
+    ProvenancePolicy,
+    check_entry,
+)
+
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -193,6 +204,7 @@ def build_context(
     allowed_types: Optional[Iterable[str]] = None,
     participating_memory_ids: Optional[Iterable[str]] = None,
     memory_type_by_id: Optional[Mapping[str, str]] = None,
+    provenance: Any = None,
 ) -> ContextResult:
     """构建上下文块。
 
@@ -209,6 +221,8 @@ def build_context(
             "记忆被禁用/删除，但由它派生的画像仍被注入"的旁路。
         memory_type_by_id: memory_id -> memory_type；用于拦住
             "只允许 goal，但 preference 记忆通过画像/时间线派生块混进来"的旁路。
+        provenance: 外部注入的来源策略（`ProvenancePolicy`）。为 None 且给了 store 时
+            按 `effective_types` / `privacy` 自动构造。派生信息要求**全部**来源可用。
     """
     budget = budget or ContextBudget()
     try:
@@ -234,12 +248,21 @@ def build_context(
     participating = None
     if participating_memory_ids is not None:
         participating = {str(x) for x in participating_memory_ids}
-    mtype_map: Dict[str, str] = {}
-    if memory_type_by_id:
+    # 统一来源策略：派生信息必须逐来源验证；store 缺失时策略为 None，
+    # check_entry 会对"有来源却无法验证"的情况 fail-closed。
+    prov = provenance
+    if prov is None and store is not None:
+        prov = ProvenancePolicy(store, allowed_types=effective_types,
+                                privacy=privacy, local_model=local_model)
+    elif prov is not None and effective_types is not None:
+        # 外部策略可能只带服务端白名单；客户端的类型限制必须继续收窄，
+        # 否则 memory_types=['goal'] 时 preference 来源仍会被策略放行。
         try:
-            mtype_map = {str(k): str(v) for k, v in dict(memory_type_by_id).items()}
-        except (TypeError, ValueError):
-            mtype_map = {}
+            own = getattr(prov, "allowed_types", None)
+            prov.allowed_types = (set(effective_types) if own is None
+                                  else set(own) & set(effective_types))
+        except Exception:  # noqa: BLE001 只读策略实现：不改它，交给 check_entry
+            pass
 
     # ---------- 记忆 ----------
     memory_texts: List[str] = []
@@ -261,25 +284,40 @@ def build_context(
             if not isinstance(it, dict) or not it.get("content"):
                 continue
             mid = str(it.get("memory_id") or "")
-            if it.get("usage_enabled") is False or it.get("participates") is False:
-                dropped.append({"kind": "memory", "id": mid, "reason": "usage_disabled"})
-                continue
             if participating is not None and mid not in participating:
-                dropped.append({"kind": "memory", "id": mid, "reason": "usage_disabled"})
+                dropped.append({"kind": "memory", "id": mid, "reason": R_DISABLED})
                 continue
-            mtype = str(it.get("memory_type") or "")
-            if effective_types is not None and mtype not in effective_types:
-                dropped.append({"kind": "memory", "id": mid, "reason": "memory_type"})
-                continue
-            if privacy is not None:
-                try:
-                    ok = bool(privacy.allows(it, local=local_model))
-                except TypeError:  # 兼容只接受位置参的实现
-                    ok = bool(privacy.allows(it, local_model))
-                if not ok:
-                    blocked.append({"kind": "memory", "id": mid,
-                                    "reason": "remote_sensitive_memory"})
+            if prov is not None:
+                v = prov.check_memory(it)
+                if not v.allowed:
+                    if v.reason == R_PRIVACY:
+                        blocked.append({"kind": "memory", "id": mid,
+                                        "reason": "remote_sensitive_memory"})
+                    else:
+                        dropped.append({"kind": "memory", "id": mid,
+                                        "reason": v.reason or R_DISABLED})
                     continue
+            else:
+                if it.get("usage_enabled") is False or it.get("participates") is False:
+                    dropped.append({"kind": "memory", "id": mid, "reason": "usage_disabled"})
+                    continue
+                if participating is not None and mid not in participating:
+                    dropped.append({"kind": "memory", "id": mid, "reason": "usage_disabled"})
+                    continue
+                mtype0 = str(it.get("memory_type") or "")
+                if effective_types is not None and mtype0 not in effective_types:
+                    dropped.append({"kind": "memory", "id": mid, "reason": "memory_type"})
+                    continue
+                if privacy is not None:
+                    try:
+                        ok = bool(privacy.allows(it, local=local_model))
+                    except TypeError:  # 兼容只接受位置参的实现
+                        ok = bool(privacy.allows(it, local_model))
+                    if not ok:
+                        blocked.append({"kind": "memory", "id": mid,
+                                        "reason": "remote_sensitive_memory"})
+                        continue
+            mtype = str(it.get("memory_type") or "")
             text = _clip(it.get("content"), 400)
             memory_texts.append(text)
             kind = "task" if mtype == "task" else "memory"
@@ -313,25 +351,25 @@ def build_context(
                     continue
                 if str(e.get("status") or "active") != "active":
                     continue
-                # 记忆派生条目：源记忆全部被禁用/删除时，不得借画像复活。
+                # 统一来源判定：多来源任一被禁用/删除/类型不允许/敏感不允许，
+                # 整条画像都不发送（不删来源 ID 后继续发送融合内容）。
                 mids = {str(x) for x in (e.get("memory_ids") or [])}
-                if mids and participating is not None and not (mids & participating):
+                if (mids and participating is not None
+                        and not mids.issubset(participating)):
                     eid = str(e.get("entry_id") or "")
                     dropped_profile_ids.add(eid)
-                    drop_reasons[eid] = "memory_disabled"
+                    drop_reasons[eid] = R_DISABLED
                     dropped.append({"kind": "profile", "id": eid,
-                                    "reason": "memory_disabled"})
+                                    "reason": R_DISABLED})
                     continue
-                # 记忆派生条目：源记忆类型全部不在允许集合内时，同样不得混入。
-                if mids and effective_types is not None and mtype_map:
-                    src_types = {mtype_map.get(m) for m in mids} - {None}
-                    if src_types and not (src_types & effective_types):
-                        eid = str(e.get("entry_id") or "")
-                        dropped_profile_ids.add(eid)
-                        drop_reasons[eid] = "memory_type"
-                        dropped.append({"kind": "profile", "id": eid,
-                                        "reason": "memory_type"})
-                        continue
+                v = check_entry(e, prov)
+                if not v.allowed:
+                    eid = str(e.get("entry_id") or "")
+                    dropped_profile_ids.add(eid)
+                    drop_reasons[eid] = v.reason or R_MISSING
+                    dropped.append({"kind": "profile", "id": eid,
+                                    "reason": v.reason or R_MISSING})
+                    continue
                 val = str(e.get("value"))
                 if _dupe_of_memory(val, memory_texts):
                     continue
@@ -380,11 +418,16 @@ def build_context(
         for i, e in enumerate((tl_items or [])[:20]):
             if not isinstance(e, dict):
                 continue
-            if str(e.get("entry_id") or "") in dropped_profile_ids:
-                # 画像条目被剔除时，时间线里的同一条变更也不得泄露。
-                eid = str(e.get("entry_id") or "")
-                reason = drop_reasons.get(eid, "memory_disabled")
-                dropped.append({"kind": "timeline", "id": eid, "reason": reason})
+            eid = str(e.get("entry_id") or "")
+            # 时间线独立判定：不依赖画像是否进上下文、是否被预算截断或排在前 6 条。
+            snap = e.get("snapshot") if isinstance(e.get("snapshot"), dict) else {}
+            extra = list(snap.get("memory_ids") or []) if isinstance(snap, dict) else []
+            v = check_entry(e, prov, extra_ids=extra)
+            if not v.allowed:
+                dropped.append({"kind": "timeline", "id": eid,
+                                "reason": v.reason or R_MISSING})
+                continue
+            if eid in dropped_profile_ids:
                 continue
             when = str(e.get("changed_at") or e.get("created_at") or "")[:10]
             act = str(e.get("action") or "")

@@ -5,7 +5,7 @@
  *  - 图标 cache-first；
  *  - install 预缓存 app shell，activate 清理旧版本缓存。
  */
-const SW_VERSION = 'siu-pwa-v1.0.3-u';
+const SW_VERSION = 'siu-pwa-v1.0.4-u';
 const SHELL_CACHE = SW_VERSION + '-shell';
 
 const SHELL_ASSETS = [

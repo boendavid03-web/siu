@@ -26,6 +26,11 @@ from .builder import (
     build_context,
     estimate_tokens,
 )
+from .provenance import (
+    ProvenancePolicy,
+    Verdict,
+    check_entry,
+)
 
 __all__ = [
     "Block",
@@ -33,4 +38,7 @@ __all__ = [
     "ContextResult",
     "build_context",
     "estimate_tokens",
+    "ProvenancePolicy",
+    "Verdict",
+    "check_entry",
 ]

@@ -294,9 +294,18 @@ def main():
         chip_attr = a.ev("(function(){var c=document.querySelector('.siu-mem-chip'); return c?c.getAttribute('data-ctx-source'):'';})()")
         chip_txt = a.ev("window.__t.text('.siu-mem-chip')")
         items_n = a.ev("document.querySelectorAll('.siu-mem-chip .siu-ctx-item').length")
-        ok("T13-context chip 来自 items 且不重复计数", chip_attr == "context_used" and (items_n or 0) >= 1 and chip_txt.find("记忆") >= 0,
-           "chip 标记 context_used；条目数与 items 一致（无分组重复）",
-           "attr=%s items=%s text=%s" % (chip_attr, items_n, (chip_txt or "")[:120]))
+        # 真正比较两个数量：DOM 条目数 == 后端 context_used.items 长度
+        _, pv = be.req("/context/preview", "POST",
+                       {"messages": [{"role": "user", "content": "E2E合成：花生和 CVPR 我该注意什么"}],
+                        "use_memory": True, "memory_types": ["goal"]})
+        expect_n = len(((pv or {}).get("context_used") or {}).get("items") or [])
+        ok("T13-context chip 来自 items 且不重复计数",
+           chip_attr == "context_used" and (items_n or 0) == expect_n and expect_n >= 1,
+           "chip 标记 context_used；DOM 条目数 == context_used.items 长度",
+           "attr=%s dom_items=%s api_items=%s text=%s" % (chip_attr, items_n, expect_n, (chip_txt or "")[:120]))
+        # 派生路径也必须遵守类型限制：preference 画像不得借画像/时间线出站
+        ok("T13b-类型限制覆盖画像派生块", "先讲底层原理" not in sent,
+           "出站请求不含 preference 来源的画像/时间线正文", "sent_len=%d" % len(sent))
         # 记忆单一入口：请求体不再携带旧 memories 数组（重复注入路径已关闭）
         chat_reqs = [it for it in llm.requests
                      if any(m.get("role") == "user" and "花生和 CVPR" in str(m.get("content"))

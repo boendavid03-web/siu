@@ -93,7 +93,7 @@ class ContextCoreTest(unittest.TestCase):
                             local_model=True,
                             participating_memory_ids=participating)
         self.assertNotIn("登山杖", res.system_extra)
-        self.assertTrue(any(d["reason"] == "memory_disabled"
+        self.assertTrue(any(d["reason"] in ("usage_disabled", "memory_disabled")
                             for d in res.context_used["dropped_items"]))
 
     def test_profile_derived_from_other_type_not_injected(self):
