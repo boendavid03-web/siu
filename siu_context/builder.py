@@ -73,6 +73,7 @@ _SECTION = {
     "schedule": "【课表】",
     "interest": "【兴趣档案】",
     "timeline": "【最近变化】",
+    "task": "【相关任务】",
 }
 
 _PROFILE_PRIORITY = (
@@ -80,10 +81,31 @@ _PROFILE_PRIORITY = (
     "goal_short", "interest_long", "habit", "skill",
 )
 
+MEMORY_TYPES = ("semantic", "episodic", "preference", "goal", "task",
+                "reflection", "interaction")
+
+
+def normalize_memory_types(payload: Dict[str, Any]):
+    """解析 ``memory_types``：缺失 = 不限制；``[]`` = 一类都不发。
+
+    非法值直接忽略；如果给了非空列表但没有任何合法项，结果为空集合
+    （即"不要任何记忆"），绝不能被当成"未配置"而回退成全类型。
+    """
+    if not isinstance(payload, dict) or "memory_types" not in payload:
+        return None
+    raw = payload.get("memory_types")
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)):
+        return set()
+    return {t for t in raw if isinstance(t, str) and t in MEMORY_TYPES}
+
+
 _LEAD = {
     "memory": "以下是从用户本机记忆库检索到的、与当前话题最相关的记录（按相关度+重要度排序）。"
               "只在与问题相关时参考，不要逐字复述，不要编造记忆里没有的内容；"
               "与用户当前说法冲突时以用户当前说法为准：",
+    "task": "用户记忆库里的相关任务（供进度/待办参考）：",
     "profile": "以下是系统对用户的画像条目（带来源与确认状态）。未确认的只是推断，"
                "不要当成事实陈述，也不要逐条复述：",
     "schedule": "用户课表（已记忆，供课前提醒/课件归类/作业关联参考）：",
@@ -153,7 +175,8 @@ def _trim_to_budget(candidates: List[Block], per_kind_budget: Dict[str, int]) ->
             continue
         used[b.kind] = used.get(b.kind, 0) + b.tokens
         kept.append(b)
-    order = {"memory": 0, "profile": 1, "schedule": 2, "interest": 3, "timeline": 4}
+    order = {"memory": 0, "task": 1, "profile": 2, "schedule": 3, "interest": 4,
+             "timeline": 5}
     kept.sort(key=lambda x: (order.get(x.kind, 9), x.priority))
     return kept
 
@@ -167,17 +190,22 @@ def build_context(
     budget: Optional[ContextBudget] = None,
     privacy: Any = None,
     query: Optional[str] = None,
+    allowed_types: Optional[Iterable[str]] = None,
+    participating_memory_ids: Optional[Iterable[str]] = None,
 ) -> ContextResult:
     """构建上下文块。
 
     Args:
-        payload: `/chat` 的请求体（读 messages / use_memory / memory_budget /
-                 memory_query / schedule / interests）。
+        payload: `/chat` 的请求体（读 messages / use_memory / memory_types /
+                 memory_budget / memory_query / schedule / interests）。
         store: 记忆库（需有 `search(q, limit, token_budget)`）。
         profile: 画像库（需有 `snapshot()`，可选 `timeline(days)`）。
-        local_model: 目标模型是否在本机；False 时敏感记忆不出站。
+        local_model: 目标模型是否在本机；False 时按隐私策略过滤。
         privacy: 需提供 `allows(item, *, local) -> bool`；None 视为全部允许。
         query: 覆盖检索词（默认取最后一条用户消息，其次 memory_query）。
+        allowed_types: 服务端授权范围（隐私设置），只能进一步收窄客户端请求。
+        participating_memory_ids: 当前真正可用的记忆 id 集合；用于拦住
+            "记忆被禁用/删除，但由它派生的画像仍被注入"的旁路。
     """
     budget = budget or ContextBudget()
     try:
@@ -191,10 +219,31 @@ def build_context(
     blocked: List[Dict[str, str]] = []
     dropped: List[Dict[str, str]] = []
 
+    # 客户端 memory_types ∩ 服务端授权；None 表示不限制。
+    req_types = normalize_memory_types(payload)
+    server_types = set(allowed_types) if allowed_types is not None else None
+    effective_types = None
+    if req_types is not None or server_types is not None:
+        effective_types = set(MEMORY_TYPES) if req_types is None else set(req_types)
+        if server_types is not None:
+            effective_types &= server_types
+
+    participating = None
+    if participating_memory_ids is not None:
+        participating = {str(x) for x in participating_memory_ids}
+
     # ---------- 记忆 ----------
     memory_texts: List[str] = []
-    if store is not None and payload.get("use_memory", True) and q.strip():
+    use_memory = payload.get("use_memory", True)
+    if isinstance(use_memory, str):
+        use_memory = use_memory.strip().lower() not in ("0", "false", "no", "")
+    if store is not None and use_memory and q.strip() and (effective_types is None or effective_types):
         try:
+            found = store.search(q, limit=budget.max_memories,
+                                 token_budget=budget.memory,
+                                 types=sorted(effective_types) if effective_types is not None else None) or {}
+        except TypeError:
+            # 兼容不支持 types 参数的旧 store
             found = store.search(q, limit=budget.max_memories,
                                  token_budget=budget.memory) or {}
         except Exception:  # noqa: BLE001 检索失败不影响对话
@@ -203,6 +252,16 @@ def build_context(
             if not isinstance(it, dict) or not it.get("content"):
                 continue
             mid = str(it.get("memory_id") or "")
+            if it.get("usage_enabled") is False or it.get("participates") is False:
+                dropped.append({"kind": "memory", "id": mid, "reason": "usage_disabled"})
+                continue
+            if participating is not None and mid not in participating:
+                dropped.append({"kind": "memory", "id": mid, "reason": "usage_disabled"})
+                continue
+            mtype = str(it.get("memory_type") or "")
+            if effective_types is not None and mtype not in effective_types:
+                dropped.append({"kind": "memory", "id": mid, "reason": "memory_type"})
+                continue
             if privacy is not None:
                 try:
                     ok = bool(privacy.allows(it, local=local_model))
@@ -214,20 +273,21 @@ def build_context(
                     continue
             text = _clip(it.get("content"), 400)
             memory_texts.append(text)
+            kind = "task" if mtype == "task" else "memory"
             rel = it.get("_rel")
-            why = "类型 %s" % (it.get("memory_type") or "-")
+            why = "按相关度与重要度检索命中"
             if isinstance(rel, (int, float)):
-                why = "覆盖率 %.2f；" % float(rel) + why
-            why += "；重要度 %.1f" % float(it.get("importance") or 0.5)
-            blocks.append(Block("memory", mid, "sqlite",
-                                "- [%s] %s" % (it.get("memory_type") or "", text),
+                why = "覆盖率 %.2f；重要度 %.1f" % (float(rel), float(it.get("importance") or 0.5))
+            blocks.append(Block(kind, mid, "sqlite",
+                                "- [%s] %s" % (mtype, text),
                                 estimate_tokens(text), why, 10 + idx,
-                                meta={"memory_type": it.get("memory_type") or "",
+                                meta={"memory_type": mtype,
                                       "content": text[:200],
                                       "importance": float(it.get("importance") or 0.5)}))
 
     # ---------- 画像 ----------
     profile_items: List[Dict[str, Any]] = []
+    dropped_profile_ids: set = set()
     if profile is not None:
         try:
             snap = profile.snapshot() or {}
@@ -238,6 +298,17 @@ def build_context(
             for e in (dims.get(dim) or [])[:6]:
                 if not isinstance(e, dict) or not e.get("value"):
                     continue
+                if str(e.get("status") or "active") != "active":
+                    continue
+                # 记忆派生条目：源记忆全部被禁用/删除时，不得借画像复活。
+                if str(e.get("source") or "") == "memory" and participating is not None:
+                    mids = {str(x) for x in (e.get("memory_ids") or [])}
+                    if mids and not (mids & participating):
+                        dropped_profile_ids.add(str(e.get("entry_id") or ""))
+                        dropped.append({"kind": "profile",
+                                        "id": str(e.get("entry_id") or ""),
+                                        "reason": "memory_disabled"})
+                        continue
                 val = str(e.get("value"))
                 if _dupe_of_memory(val, memory_texts):
                     continue
@@ -247,6 +318,7 @@ def build_context(
                     "dim": dim, "line": line, "confirmed": confirmed,
                     "entry_id": str(e.get("entry_id") or ""),
                     "conf": float(e.get("confidence") or 0.5),
+                    "value": val,
                 })
         profile_items.sort(key=lambda x: (not x["confirmed"], -x["conf"]))
         for i, p in enumerate(profile_items):
@@ -254,7 +326,8 @@ def build_context(
                                 estimate_tokens(p["line"]),
                                 "维度 %s；%s" % (p["dim"], "已确认" if p["confirmed"] else "推断"),
                                 100 + _PROFILE_PRIORITY.index(p["dim"]) * 5 + i,
-                                meta={"dim": p["dim"], "confirmed": p["confirmed"]}))
+                                meta={"dim": p["dim"], "confirmed": p["confirmed"],
+                                      "value": p["value"]}))
 
     # ---------- 课表 ----------
     schedule = payload.get("schedule")
@@ -280,8 +353,14 @@ def build_context(
             tl = profile.timeline(days=7) or {}
         except Exception:  # noqa: BLE001
             tl = {}
-        for i, e in enumerate((tl.get("items") or [])[:20]):
+        tl_items = tl.get("items") if isinstance(tl, dict) else tl
+        for i, e in enumerate((tl_items or [])[:20]):
             if not isinstance(e, dict):
+                continue
+            if str(e.get("entry_id") or "") in dropped_profile_ids:
+                # 画像条目因源记忆被禁用而剔除时，时间线里的同一条变更也不得泄露。
+                dropped.append({"kind": "timeline", "id": str(e.get("entry_id") or ""),
+                                "reason": "memory_disabled"})
                 continue
             when = str(e.get("changed_at") or e.get("created_at") or "")[:10]
             act = str(e.get("action") or "")
@@ -294,7 +373,8 @@ def build_context(
                                 meta={"when": when, "action": act}))
 
     # ---------- 预算：总量 + 分类 ----------
-    per_kind = {"memory": budget.memory, "profile": budget.profile,
+    per_kind = {"memory": budget.memory, "task": min(300, budget.memory),
+                "profile": budget.profile,
                 "schedule": budget.schedule, "interest": budget.interest,
                 "timeline": budget.timeline}
     kept = _trim_to_budget(blocks, per_kind)
@@ -305,19 +385,21 @@ def build_context(
 
     total = sum(b.tokens for b in kept)
     if total > budget.total:  # 极端情况（各分类都在预算内但总量超）：从低优先级砍
-        order = {"timeline": 0, "interest": 1, "schedule": 2, "profile": 3, "memory": 4}
+        order = {"timeline": 0, "interest": 1, "schedule": 2, "profile": 3,
+                 "task": 4, "memory": 5}
         kept.sort(key=lambda b: (order.get(b.kind, 9), -b.tokens))
         while kept and total > budget.total:
             b = kept.pop(0)
             total -= b.tokens
             dropped.append({"kind": b.kind, "id": b.id, "reason": "budget"})
-        order2 = {"memory": 0, "profile": 1, "schedule": 2, "interest": 3, "timeline": 4}
+        order2 = {"memory": 0, "task": 1, "profile": 2, "schedule": 3,
+                  "interest": 4, "timeline": 5}
         kept.sort(key=lambda b: (order2.get(b.kind, 9), b.priority))
 
     # ---------- 拼装 ----------
     parts: List[str] = []
     tokens_by_kind: Dict[str, int] = {}
-    for kind in ("memory", "profile", "schedule", "interest", "timeline"):
+    for kind in ("memory", "task", "profile", "schedule", "interest", "timeline"):
         group = [b for b in kept if b.kind == kind]
         if not group:
             continue
@@ -326,20 +408,73 @@ def build_context(
                      + "\n".join(b.text for b in group))
     system_extra = "".join(parts)
 
+    # ---------- 结构化来源（items 是权威；分组数组仅为旧前端兼容） ----------
+    items: List[Dict[str, Any]] = []
+    for b in kept:
+        meta = b.meta or {}
+        label = b.text
+        if label.startswith("- "):
+            label = label[2:]
+        # 去掉 memory 的 "[type] " 前缀，只留正文
+        if b.kind in ("memory", "task") and label.startswith("["):
+            label = label.split("] ", 1)[-1]
+        items.append({
+            "id": b.id,
+            "type": b.kind,
+            "label": _clip(label, 200),
+            "reason": b.why,
+            "source": b.source,
+            "confirmed": bool(meta.get("confirmed", True)),
+        })
+
+    def _group(kind: str):
+        out = []
+        for b in kept:
+            if b.kind != kind:
+                continue
+            meta = b.meta or {}
+            label = b.text[2:] if b.text.startswith("- ") else b.text
+            if kind in ("memory", "task") and label.startswith("["):
+                label = label.split("] ", 1)[-1]
+            out.append({"id": b.id, "label": _clip(label, 200), "reason": b.why,
+                        "memory_type": meta.get("memory_type") or "",
+                        "dimension": meta.get("dim") or ""})
+        return out
+
+    dropped_counts = {"privacy": 0, "budget": 0, "disabled": 0, "type": 0}
+    for d in blocked:
+        dropped_counts["privacy"] += 1
+    for d in dropped:
+        reason = d.get("reason") or ""
+        if reason == "budget":
+            dropped_counts["budget"] += 1
+        elif reason in ("usage_disabled", "memory_disabled"):
+            dropped_counts["disabled"] += 1
+        elif reason == "memory_type":
+            dropped_counts["type"] += 1
+
     context_used: Dict[str, Any] = {
         "local_model": bool(local_model),
         "budget": int(budget.total),
         "tokens": {
             "system": 0,  # 由调用方补上静态 system 的估算
-            "memories": tokens_by_kind.get("memory", 0),
+            "memories": tokens_by_kind.get("memory", 0) + tokens_by_kind.get("task", 0),
             "profile": tokens_by_kind.get("profile", 0),
             "schedule": tokens_by_kind.get("schedule", 0),
             "timeline": tokens_by_kind.get("timeline", 0),
             "interest": tokens_by_kind.get("interest", 0),
+            "task": tokens_by_kind.get("task", 0),
             "total": sum(tokens_by_kind.values()),
         },
+        "items": items,
+        # 兼容 2.1 前端早期实现 / 旧 chip
+        "memory": _group("memory"),
+        "profile": _group("profile"),
+        "task": _group("task"),
+        "timeline": _group("timeline"),
         "blocks": [b.as_dict() for b in kept],
         "blocked": blocked,
-        "dropped": dropped,
+        "dropped": dropped_counts,
+        "dropped_items": dropped,
     }
     return ContextResult(system_extra, context_used, kept, blocked)

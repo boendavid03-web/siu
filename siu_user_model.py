@@ -178,6 +178,33 @@ class UserModelStore:
                     ON profile_history(user_id, entry_id);
                 CREATE INDEX IF NOT EXISTS idx_hist_time
                     ON profile_history(user_id, created_at);
+
+                -- 2.1：用户否认过的画像 tombstone。投影/推断必须先查这里，
+                -- 否则同一 (dimension, key) 会换一个 entry_id 复活。
+                CREATE TABLE IF NOT EXISTS profile_denials (
+                    denial_id   TEXT PRIMARY KEY,
+                    user_id     TEXT NOT NULL,
+                    entry_id    TEXT,
+                    dimension   TEXT NOT NULL,
+                    key         TEXT NOT NULL,
+                    memory_ids  TEXT NOT NULL DEFAULT '[]',
+                    reason      TEXT,
+                    status      TEXT NOT NULL DEFAULT 'active',
+                    created_at  TEXT NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_denial_user_dim_key
+                    ON profile_denials(user_id, dimension, key)
+                    WHERE status = 'active';
+
+                -- 2.1：按维度关闭自动推断。与"删除个人信息"是两件事。
+                CREATE TABLE IF NOT EXISTS profile_suppressions (
+                    user_id     TEXT NOT NULL,
+                    dimension   TEXT NOT NULL,
+                    enabled     INTEGER NOT NULL DEFAULT 1,
+                    reason      TEXT,
+                    updated_at  TEXT NOT NULL,
+                    PRIMARY KEY (user_id, dimension)
+                );
                 """
             )
             conn.commit()
@@ -236,6 +263,12 @@ class UserModelStore:
 
         同一 ``(user_id, dimension, key)`` 的活跃条目已存在时，先把旧值写入
         ``profile_history`` 再更新；已确认状态不会被后续推断自动撤销。
+
+        2.1 防护：
+        - 被用户否认过的 ``(dimension, key)``，``inferred`` / ``memory`` 来源
+          一律不再生成（返回 None），换 entry_id 也不行；
+        - 被用户关闭自动推断的维度，``inferred`` / ``memory`` 来源不生成；
+        - 只有 ``source='user'``（用户自己说/填的）可以覆盖否认与关闭。
         """
         if dimension not in DIMENSIONS:
             raise ValueError("未知维度: %r（合法值: %s）" % (dimension, ", ".join(DIMENSIONS)))
@@ -243,9 +276,19 @@ class UserModelStore:
             raise ValueError("未知 source: %r（合法值: inferred/user/memory）" % source)
         if key is None or not str(key).strip():
             raise ValueError("key 不能为空")
-        value = "" if value is None else str(value)
         key = str(key).strip()
+        value = "" if value is None else str(value)
         memory_ids = list(memory_ids or [])
+
+        if source != "user":
+            if self.is_denied(dimension, key):
+                return None
+            if self.is_suppressed(dimension):
+                return None
+        else:
+            # 用户主动填写/纠正：以用户为准，撤销同 key 的否认。
+            self.revoke_denial(dimension, key, reason="user_override")
+
         confidence = _clamp_confidence(confidence)
         confirmed = 1 if confirmed else 0
         now_iso = _now_iso()
@@ -363,6 +406,202 @@ class UserModelStore:
             return True
 
     # ------------------------------------------------------------------
+    # 2.1 否认 / 禁止推断
+    # ------------------------------------------------------------------
+
+    def deny(self, entry_id, reason=None):
+        """用户否认一条画像：写 tombstone 并把条目状态改为 ``denied``。
+
+        tombstone 以 ``(user_id, dimension, canonical key)`` 唯一，投影与
+        ``upsert(source=inferred|memory)`` 都必须尊重它，因此换 entry_id、
+        清缓存、换设备都不会复活。
+        """
+        with self._lock:
+            conn = self._connect()
+            entry = self._load_active(conn, entry_id)
+            if entry is None:
+                return None
+            self._append_history(conn, entry, "deny", reason=reason)
+            conn.execute(
+                "UPDATE profile_entries SET status = 'denied', updated_at = ? "
+                "WHERE entry_id = ? AND user_id = ?",
+                (_now_iso(), entry_id, self.user_id),
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO profile_denials
+                    (denial_id, user_id, entry_id, dimension, key, memory_ids,
+                     reason, status, created_at)
+                VALUES (
+                    COALESCE((SELECT denial_id FROM profile_denials
+                               WHERE user_id = ? AND dimension = ? AND key = ?
+                                 AND status = 'active'), ?),
+                    ?, ?, ?, ?, ?, ?, 'active', ?)
+                """,
+                (
+                    self.user_id, entry["dimension"], entry["key"], _uid("d"),
+                    self.user_id, entry_id, entry["dimension"], entry["key"],
+                    json.dumps(entry.get("memory_ids") or [], ensure_ascii=False),
+                    reason, _now_iso(),
+                ),
+            )
+            conn.commit()
+            return {
+                "entry_id": entry_id,
+                "dimension": entry["dimension"],
+                "key": entry["key"],
+                "denied_at": _now_iso(),
+            }
+
+    def revoke_denial(self, dimension, key, reason=None):
+        """撤销某条否认（仅用户主动覆盖时调用，不对外暴露）。"""
+        with self._lock:
+            conn = self._connect()
+            cur = conn.execute(
+                "UPDATE profile_denials SET status = 'revoked' "
+                "WHERE user_id = ? AND dimension = ? AND key = ? AND status = 'active'",
+                (self.user_id, dimension, str(key).strip()),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def is_denied(self, dimension, key):
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT 1 FROM profile_denials WHERE user_id = ? AND dimension = ?"
+                " AND key = ? AND status = 'active' LIMIT 1",
+                (self.user_id, dimension, str(key).strip()),
+            ).fetchone()
+        return row is not None
+
+    def denied(self):
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(
+                "SELECT * FROM profile_denials WHERE user_id = ? AND status = 'active'"
+                " ORDER BY created_at DESC",
+                (self.user_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["memory_ids"] = json.loads(d.get("memory_ids") or "[]")
+            except (ValueError, TypeError):
+                d["memory_ids"] = []
+            out.append(d)
+        return out
+
+    def suppress(self, dimension, enabled=True, reason=None):
+        """开启/关闭某个维度的自动推断。开启时把该维度已有的非用户条目退出活跃。"""
+        if dimension not in DIMENSIONS:
+            raise ValueError("未知维度: %r" % dimension)
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                """
+                INSERT INTO profile_suppressions (user_id, dimension, enabled, reason, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, dimension) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    reason = excluded.reason,
+                    updated_at = excluded.updated_at
+                """,
+                (self.user_id, dimension, 1 if enabled else 0, reason, _now_iso()),
+            )
+            if enabled:
+                # 自动推断出来的条目不再进入模型；用户自己填的保留。
+                conn.execute(
+                    "UPDATE profile_entries SET status = 'suppressed', updated_at = ?"
+                    " WHERE user_id = ? AND dimension = ? AND status = 'active'"
+                    " AND source IN ('inferred', 'memory')",
+                    (_now_iso(), self.user_id, dimension),
+                )
+            conn.commit()
+        return {"dimension": dimension, "enabled": bool(enabled), "reason": reason}
+
+    def is_suppressed(self, dimension):
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT enabled FROM profile_suppressions WHERE user_id = ? AND dimension = ?",
+                (self.user_id, dimension),
+            ).fetchone()
+        return bool(row and row["enabled"])
+
+    def suppressions(self):
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(
+                "SELECT dimension, enabled, reason, updated_at FROM profile_suppressions"
+                " WHERE user_id = ? AND enabled = 1 ORDER BY dimension",
+                (self.user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def suppressed_dimensions(self):
+        return [r["dimension"] for r in self.suppressions()]
+
+    def export_state(self):
+        """导出画像相关状态（含否认 tombstone 与抑制维度），供整机备份。"""
+        with self._lock:
+            conn = self._connect()
+            entries = [dict(r) for r in conn.execute(
+                "SELECT * FROM profile_entries WHERE user_id = ?", (self.user_id,)).fetchall()]
+            denials = [dict(r) for r in conn.execute(
+                "SELECT * FROM profile_denials WHERE user_id = ?", (self.user_id,)).fetchall()]
+            sups = [dict(r) for r in conn.execute(
+                "SELECT * FROM profile_suppressions WHERE user_id = ?", (self.user_id,)).fetchall()]
+        return {"entries": entries, "denials": denials, "suppressions": sups}
+
+    def import_state(self, data, *, dry_run=False):
+        """恢复画像状态；已存在的 entry/denial 不覆盖（幂等，可重复执行）。"""
+        data = data or {}
+        denials = list(data.get("denials") or [])
+        sups = list(data.get("suppressions") or [])
+        counts = {"denials": 0, "suppressions": 0}
+        with self._lock:
+            conn = self._connect()
+            for d in denials:
+                if not isinstance(d, dict) or not d.get("dimension") or not d.get("key"):
+                    continue
+                exists = conn.execute(
+                    "SELECT 1 FROM profile_denials WHERE user_id = ? AND dimension = ?"
+                    " AND key = ? AND status = 'active'",
+                    (self.user_id, d["dimension"], d["key"])).fetchone()
+                if exists:
+                    continue
+                counts["denials"] += 1
+                if not dry_run:
+                    conn.execute(
+                        "INSERT INTO profile_denials (denial_id, user_id, entry_id, dimension,"
+                        " key, memory_ids, reason, status, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (_uid("d"), self.user_id, d.get("entry_id"), d["dimension"], d["key"],
+                         json.dumps(d.get("memory_ids") or [], ensure_ascii=False),
+                         d.get("reason"), "active", d.get("created_at") or _now_iso()))
+            for s in sups:
+                if not isinstance(s, dict) or not s.get("dimension"):
+                    continue
+                if not s.get("enabled"):
+                    continue
+                exists = conn.execute(
+                    "SELECT 1 FROM profile_suppressions WHERE user_id = ? AND dimension = ?"
+                    " AND enabled = 1", (self.user_id, s["dimension"])).fetchone()
+                if exists:
+                    continue
+                counts["suppressions"] += 1
+                if not dry_run:
+                    conn.execute(
+                        "INSERT INTO profile_suppressions (user_id, dimension, enabled, reason,"
+                        " updated_at) VALUES (?,?,1,?,?) ON CONFLICT(user_id, dimension)"
+                        " DO UPDATE SET enabled = 1, reason = excluded.reason",
+                        (self.user_id, s["dimension"], s.get("reason") or "import", _now_iso()))
+            if not dry_run:
+                conn.commit()
+        return counts
+
+    # ------------------------------------------------------------------
     # 读取 API
     # ------------------------------------------------------------------
 
@@ -399,6 +638,11 @@ class UserModelStore:
             "dimensions": dimensions,
             "confirmed_dimensions": confirmed_dimensions,
             "updated_at": updated_at,
+            # 2.1：真实的持久化否认/抑制状态，前端四态直接读这里。
+            "denied": [e for e in self.list(include_deleted=True)["items"]
+                       if e["status"] == "denied"],
+            "denials": self.denied(),
+            "suppressed": self.suppressions(),
         }
 
     def history(self, entry_id=None, *, since=None):

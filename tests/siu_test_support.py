@@ -18,7 +18,18 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-COPY_FILES = ("siu_deepseek_proxy.py", "siu_markers.py", "SIU对话原型.html", "personas.json")
+# 2.1：认知层被拆成多个模块，复制树必须完整，否则用例会静默降级
+# （不过滤、无上下文、记忆接口 503），把失败伪装成通过。
+COPY_FILES = (
+    "siu_deepseek_proxy.py", "siu_markers.py", "siu_privacy.py",
+    "siu_privacy_settings.py", "siu_user_model.py", "siu_proactive.py",
+    "SIU对话原型.html", "personas.json",
+)
+COPY_DIRS = ("siu_memory", "siu_context")
+
+
+def _copy_ignore(_dir, names):
+    return [n for n in names if n == "__pycache__" or n.endswith(".pyc")]
 
 
 def free_port() -> int:
@@ -35,6 +46,10 @@ def make_appdir() -> Path:
         src = ROOT / name
         if src.exists():
             shutil.copy2(src, d / name)
+    for name in COPY_DIRS:
+        src = ROOT / name
+        if src.is_dir():
+            shutil.copytree(src, d / name, ignore=_copy_ignore)
     (d / "siu_invites.json").write_text(json.dumps({"codes": {
         "T-1": {"used": False},
         "T-2": {"used": False},

@@ -514,16 +514,17 @@ class ProactiveEngine:
         active = set()
         for r in rows:
             until = _parse_dt(r["until_at"])
+            # until_at 为 NULL 表示永久静音（2.1 起支持，不再用 3650 天近似）。
             if until is None or until >= now:
                 active.add(r["topic"])
         return active
 
-    def _topic_allowed(self, topic, settings):
+    def _topic_allowed(self, topic, settings, now=None):
         if topic in settings["block_topics"]:
             return False, "blocked_topic"
         if settings["allow_topics"] and topic not in settings["allow_topics"]:
             return False, "not_in_allowlist"
-        if topic in self._muted_topics(datetime.now()):
+        if topic in self._muted_topics(now or datetime.now()):
             return False, "muted_topic"
         return True, "ok"
 
@@ -672,26 +673,41 @@ class ProactiveEngine:
     # 对外：选下一个问题
     # ------------------------------------------------------------------
 
+    def policy_status(self, now=None):
+        """单一资格判断：所有入口（queue / next / 通知 / 聊天内提问）共用。
+
+        返回 ``{"status": ..., "reason": ...}``，status 取值：
+        enabled / disabled / paused / quiet_hours / daily_quota_exhausted。
+        """
+        now = now or datetime.now()
+        if now.tzinfo is not None:
+            now = now.replace(tzinfo=None)
+        settings = self.settings()
+        if not settings["enabled"]:
+            return {"status": "disabled", "reason": "disabled"}
+        if settings["paused"]:
+            return {"status": "paused", "reason": "paused"}
+        if self._in_quiet_hours(now, settings):
+            return {"status": "quiet_hours", "reason": "quiet_hours"}
+        if self._asked_today_count(now) >= settings["max_per_day"]:
+            return {"status": "daily_quota_exhausted", "reason": "daily_quota_exhausted"}
+        return {"status": "enabled", "reason": "ok"}
+
     def select_next(self, now=None):
         now = now or datetime.now()
         if now.tzinfo is not None:
             now = now.replace(tzinfo=None)
         settings = self.settings()
 
-        if not settings["enabled"]:
-            return {"candidate": None, "reason": "disabled"}
-        if settings["paused"]:
-            return {"candidate": None, "reason": "paused"}
-        if self._in_quiet_hours(now, settings):
-            return {"candidate": None, "reason": "quiet_hours"}
-        if self._asked_today_count(now) >= settings["max_per_day"]:
-            return {"candidate": None, "reason": "daily_quota_exhausted"}
+        policy = self.policy_status(now)
+        if policy["status"] != "enabled":
+            return {"candidate": None, "reason": policy["reason"]}
 
         candidates = self.generate_candidates(now)
 
         chosen = None
         for c in candidates:
-            allowed, _reason = self._topic_allowed(c["topic"], settings)
+            allowed, _reason = self._topic_allowed(c["topic"], settings, now)
             if allowed:
                 chosen = c
                 break
@@ -811,24 +827,158 @@ class ProactiveEngine:
             conn.commit()
         return True
 
-    def mute_topic(self, topic, days=30):
+    def mute_topic(self, topic, days=30, *, permanent=False):
+        """静音一个主题。
+
+        ``permanent=True`` 时 ``until_at`` 落 NULL（真正的永久语义），
+        不再用 3650 天近似；临时静音到期后由 ``_muted_topics`` 自动失效。
+        """
         topic = str(topic).strip()
         if not topic:
             raise ValueError("topic 不能为空")
-        until = (datetime.now() + timedelta(days=days)).replace(microsecond=0).isoformat()
+        if permanent:
+            until = None
+        else:
+            try:
+                days = max(1, int(days))
+            except (TypeError, ValueError):
+                days = 30
+            until = (datetime.now() + timedelta(days=days)).replace(microsecond=0).isoformat()
         with self._lock:
             conn = self._connect()
-            conn.execute(
-                """
-                INSERT INTO proactive_mutes (mute_id, user_id, topic, until_at, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (_uid("m"), self.user_id, topic, until, _now_iso()),
-            )
+            # 同主题已有静音时更新，不叠加多条互相矛盾的记录。
+            row = conn.execute(
+                "SELECT mute_id FROM proactive_mutes WHERE user_id = ? AND topic = ?"
+                " ORDER BY created_at DESC LIMIT 1",
+                (self.user_id, topic),
+            ).fetchone()
+            if row is not None:
+                conn.execute(
+                    "UPDATE proactive_mutes SET until_at = ? WHERE mute_id = ? AND user_id = ?",
+                    (until, row["mute_id"], self.user_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO proactive_mutes (mute_id, user_id, topic, until_at, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (_uid("m"), self.user_id, topic, until, _now_iso()),
+                )
             conn.commit()
         return True
 
-    def queue(self):
+    def unmute(self, *, mute_id=None, topic=None):
+        """解除静音：按 mute_id 或 topic（服务端校验归属），返回解除条数。"""
+        mute_id = str(mute_id or "").strip()
+        topic = str(topic or "").strip()
+        if not mute_id and not topic:
+            raise ValueError("需要 mute_id 或 topic")
+        with self._lock:
+            conn = self._connect()
+            if mute_id:
+                cur = conn.execute(
+                    "DELETE FROM proactive_mutes WHERE user_id = ? AND mute_id = ?",
+                    (self.user_id, mute_id),
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM proactive_mutes WHERE user_id = ? AND topic = ?",
+                    (self.user_id, topic),
+                )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def mutes(self, now=None):
+        now = now or datetime.now()
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(
+                "SELECT * FROM proactive_mutes WHERE user_id = ? ORDER BY created_at ASC",
+                (self.user_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = self._row_to_dict(r)
+            until = _parse_dt(d.get("until_at"))
+            d["permanent"] = d.get("until_at") is None
+            d["active"] = d["permanent"] or (until is not None and until >= now.replace(tzinfo=None))
+            out.append(d)
+        return out
+
+    def export_state(self):
+        with self._lock:
+            conn = self._connect()
+            questions = [self._row_to_dict(r) for r in conn.execute(
+                "SELECT * FROM proactive_questions WHERE user_id = ? ORDER BY created_at ASC",
+                (self.user_id,)).fetchall()]
+            mutes = [self._row_to_dict(r) for r in conn.execute(
+                "SELECT * FROM proactive_mutes WHERE user_id = ?", (self.user_id,)).fetchall()]
+        return {"settings": self.settings(), "mutes": mutes, "questions": questions}
+
+    def import_state(self, data, *, dry_run=False):
+        """恢复设置/静音/问题；按 mute_id、qid 幂等，不覆盖已有行。"""
+        data = data or {}
+        counts = {"mutes": 0, "questions": 0}
+        if isinstance(data.get("settings"), dict):
+            if not dry_run:
+                self.update_settings(data["settings"])
+        with self._lock:
+            conn = self._connect()
+            for m in data.get("mutes") or []:
+                if not isinstance(m, dict) or not m.get("topic"):
+                    continue
+                mid = m.get("mute_id") or _uid("m")
+                if conn.execute("SELECT 1 FROM proactive_mutes WHERE mute_id = ?",
+                                (mid,)).fetchone():
+                    continue
+                counts["mutes"] += 1
+                if not dry_run:
+                    conn.execute(
+                        "INSERT INTO proactive_mutes (mute_id, user_id, topic, until_at, created_at)"
+                        " VALUES (?, ?, ?, ?, ?)",
+                        (mid, self.user_id, m["topic"], m.get("until_at"),
+                         m.get("created_at") or _now_iso()))
+            for q in data.get("questions") or []:
+                if not isinstance(q, dict) or not q.get("question"):
+                    continue
+                qid = q.get("qid") or q.get("id") or _uid("q")
+                if conn.execute("SELECT 1 FROM proactive_questions WHERE qid = ?",
+                                (qid,)).fetchone():
+                    continue
+                counts["questions"] += 1
+                if not dry_run:
+                    conn.execute(
+                        """INSERT INTO proactive_questions
+                        (qid, user_id, question, why, topic, expected_update, type, score,
+                         score_parts, status, answer, created_at, asked_on, answered_at, ask_count)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (qid, self.user_id, q["question"], q.get("why"), q.get("topic"),
+                         json.dumps(q.get("expected_update") or {}, ensure_ascii=False),
+                         q.get("type"), q.get("score"),
+                         json.dumps(q.get("score_parts") or {}, ensure_ascii=False),
+                         q.get("status") or "pending", q.get("answer"),
+                         q.get("created_at") or _now_iso(), q.get("asked_on"),
+                         q.get("answered_at"), int(q.get("ask_count") or 0)))
+            if not dry_run:
+                conn.commit()
+        return counts
+
+    def queue(self, now=None):
+        """对外队列。
+
+        - ``pending``：当前策略下用户真正可见、可回答的候选（暂停/静默/额度用尽
+          时为空，已静音/禁用主题也被剔除）；
+        - ``pending_all`` / ``blocked_pending``：内部候选与拦截原因，供审计与调试；
+        - ``counts`` / ``policy``：与 ``/proactive/next`` 共用同一套判断。
+        """
+        now = now or datetime.now()
+        if now.tzinfo is not None:
+            now = now.replace(tzinfo=None)
+        settings = self.settings()
+        policy = self.policy_status(now)
+        visible_policy = policy["status"] == "enabled"
+
         with self._lock:
             conn = self._connect()
             rows = conn.execute(
@@ -836,18 +986,44 @@ class ProactiveEngine:
                 "ORDER BY created_at ASC",
                 (self.user_id,),
             ).fetchall()
-            mute_rows = conn.execute(
-                "SELECT * FROM proactive_mutes WHERE user_id = ? ORDER BY created_at ASC",
-                (self.user_id,),
-            ).fetchall()
         grouped = {"pending": [], "answered": [], "skipped": []}
         for r in rows:
             d = self._row_to_dict(r)
             grouped.setdefault(d["status"], []).append(self._row_to_queue_item(r))
-        muted = [self._row_to_dict(r) for r in mute_rows]
+
+        pending_all = grouped.get("pending", [])
+        eligible, blocked = [], []
+        for item in pending_all:
+            if not visible_policy:
+                blocked.append({**item, "block_reason": policy["reason"]})
+                continue
+            allowed, reason = self._topic_allowed(item.get("topic"), settings, now)
+            if not allowed:
+                blocked.append({**item, "block_reason": reason})
+                continue
+            created = _parse_dt(item.get("created_at"))
+            if created is not None and (now - created).days > 14:
+                # 超过 14 天的候选视为过期，不再打扰用户；历史仍可查。
+                blocked.append({**item, "block_reason": "expired"})
+                continue
+            eligible.append(item)
+
+        mutes = self.mutes(now)
+        active_mutes = [m for m in mutes if m["active"]]
         return {
-            "pending": grouped.get("pending", []),
+            "pending": eligible,
+            "pending_all": pending_all,
+            "blocked_pending": blocked,
             "answered": grouped.get("answered", []),
             "skipped": grouped.get("skipped", []),
-            "muted": muted,
+            "muted": mutes,
+            "counts": {
+                "candidates_count": len(pending_all),
+                "eligible_pending": len(eligible),
+                "blocked_count": len(blocked),
+                "answered": len(grouped.get("answered", [])),
+                "skipped": len(grouped.get("skipped", [])),
+                "muted": len(active_mutes),
+            },
+            "policy": policy,
         }
