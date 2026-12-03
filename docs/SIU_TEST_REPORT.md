@@ -145,3 +145,46 @@ Ran 119 tests — OK
 新增测试文件：`test_memory_usage.py`、`test_profile_deny.py`、`test_proactive_policy.py`、`test_privacy_settings.py`、`test_privacy_gateway.py`、`test_context_core.py`、`test_backup_bundle.py`、`test_api_contract.py`。
 
 **未覆盖 / 未验证**：真实模型质量（假模型只证明"发了什么"，不证明"理解得对"）；GitHub Actions 未在远端实跑；浏览器 DOM 断言由前端分支负责；真实 8787 实例仍是 2.0 进程，未重启验证。
+
+## 2.1 集成分支测试结果（2026-12-04 · `feature/siu-2.1-integration`）
+
+合并 backend + quality + frontend 后重跑，未在合并后出现回归：
+
+```
+python -m unittest discover -s tests -p "test_*.py"
+Ran 123 tests — OK          # 119 后端 + 4 质量基建（mock server / 契约 / 扫描器自检）
+
+python tools/js_syntax_check.py
+[js] ok: 1 file(s)
+
+python tools/privacy_scan.py --strict
+[privacy] clean: 104 files scanned
+
+python tests/e2e/e2e_2_1.py
+== SUMMARY == pass=25 fail=0
+```
+
+### 浏览器 E2E（真实 Chromium 123 + 真实本地代理 + 假模型，临时目录/随机端口）
+
+| 用例 | 断言 | 结果 |
+|---|---|---|
+| T01a | 正常记忆进入出站请求正文 | PASS |
+| T01b | 禁止参与后连续 3 轮出站不含该记忆 | PASS |
+| T01c | 禁止后记忆面板仍可见、`status=active` | PASS |
+| T02 | 恢复参与后再次出现在请求正文 | PASS |
+| T03 | 重启后端后仍禁止 | PASS |
+| T04 | 清 localStorage / 换 Profile 后隐私配置仍生效 | PASS |
+| T05 | 否认画像 → 重新投影 3 次不复活 | PASS |
+| T06 | 禁止某维度推断后不再生成该维度自动条目 | PASS |
+| T07 | 暂停后 `eligible_pending=0`，DOM 待回答为 0 | PASS |
+| T08 | 静音主题后 queue 与 next 一致，DOM 有已静音区块 | PASS |
+| T09 | 永久静音 `until_at=null`；解除后从 muted 移除 | PASS |
+| T10 | `memory_types=['goal']` 时出站只含 goal 正文；`[]` 时全关；请求体无 `memories` 字段 | PASS |
+| T11 | `use_memory=false` 时所有记忆正文消失 | PASS |
+| T13 | `context_used.items` 与 chip 条目数一致，无分组重复计数 | PASS |
+| T15 | 已删除记忆恢复权限后 `status` 仍为 deleted | PASS |
+
+E2E 产物：`tests/e2e/e2e_2_1.py`（可复跑）、`tests/e2e/siu_e2e_support.py`（隔离后端 + CDP 浏览器）。
+脚本默认以自身仓库为后端/前端源，可用 `SIU_BACKEND_ROOT` / `SIU_FRONT_ROOT` 指向其他 worktree。
+
+**仍然未验证**：真实 DeepSeek 端点的远程出站（本轮远程策略只用 `/context/preview` 断言）；GitHub Actions 远端执行；Windows 安装包内嵌 WebView2 的点击回归；真实 8787 实例（未重启，仍跑 2.0）。

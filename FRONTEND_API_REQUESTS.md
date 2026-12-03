@@ -134,13 +134,13 @@
 3. **远程模型的真实位置**：`runtime.scope` 只能判断地址，无法证明本机代理是否转发到远程；界面按后端 `reason` 原样展示，不做过度承诺。
 4. **未验证项**：真实模型（DeepSeek 等）下的语义质量、远程端点下 sensitive 的端到端出站，本轮只有假模型与本地端点证据。
 5. **多账号隔离**：本轮前端 E2E 使用单用户模式；多账号隔离由后端单元/HTTP 测试覆盖。
-6. **memory_types 未约束「画像 / 时间线」派生块（需后端修复）**：实测只发送
+6. **[已修复 · 2.1-integration] memory_types 未约束「画像 / 时间线」派生块**：实测只发送
    `memory_types=["goal"]` 时，一条 `preference` 记忆仍通过画像投影进入 system：
    `context_used.items` 同时出现 `profile` 与 `timeline` 两条同一内容
    （`E2E合成：我偏好先讲底层原理…`），假模型捕获的 system 里也能读到该正文。
    即：类型级限制只作用于记忆检索，`_project_memories_to_profile()` 与时间线没有按
    来源记忆类型/usage_enabled 过滤，构成派生路径绕过。前端无法在客户端修正，
-   需后端在投影与时间线阶段过滤（证据脚本：`probe_profile_bypass.py`）。
+   后端已在 builder 增加 `memory_type_by_id` 过滤，`dropped.reason=memory_type`；`use_memory=false` 同时关闭画像与时间线（证据脚本：`probe_profile_bypass.py`）。
 7. `dropped.type` 计数后端已返回，chip 会显示「N 条类型未允许」，但该计数不改变上面的派生块问题。
 
 ## 8. 文档与实现的历史不一致（保留记录）

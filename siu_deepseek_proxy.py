@@ -3913,20 +3913,25 @@ class Handler(BaseHTTPRequestHandler):
             if not pol["allow_memory"]:
                 payload_eff["use_memory"] = False
             participating = None
+            mtype_by_id = {}
             if store is not None:
                 try:
                     ids = (store.list(status="active", limit=1000) or {}).get("items") or []
                     participating = {str(r.get("memory_id")) for r in ids
                                      if r.get("usage_enabled", True)}
+                    mtype_by_id = {str(r.get("memory_id")): str(r.get("memory_type") or "")
+                                   for r in ids}
                 except Exception:  # noqa: BLE001
                     participating = None
+                    mtype_by_id = {}
 
             ctx = siu_context.build_context(
                 {**payload_eff, "messages": messages},
                 store=store, profile=profile, local_model=local_model,
                 privacy=_ContextPrivacy(pol["sensitivity"]),
                 allowed_types=pol["memory_types"],
-                participating_memory_ids=participating)
+                participating_memory_ids=participating,
+                memory_type_by_id=mtype_by_id)
             result["system_extra"] = ctx.system_extra or ""
             result["context_used"] = ctx.context_used or {}
             result["blocked"] = list(ctx.blocked or [])

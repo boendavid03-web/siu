@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 
@@ -192,6 +192,7 @@ def build_context(
     query: Optional[str] = None,
     allowed_types: Optional[Iterable[str]] = None,
     participating_memory_ids: Optional[Iterable[str]] = None,
+    memory_type_by_id: Optional[Mapping[str, str]] = None,
 ) -> ContextResult:
     """构建上下文块。
 
@@ -206,6 +207,8 @@ def build_context(
         allowed_types: 服务端授权范围（隐私设置），只能进一步收窄客户端请求。
         participating_memory_ids: 当前真正可用的记忆 id 集合；用于拦住
             "记忆被禁用/删除，但由它派生的画像仍被注入"的旁路。
+        memory_type_by_id: memory_id -> memory_type；用于拦住
+            "只允许 goal，但 preference 记忆通过画像/时间线派生块混进来"的旁路。
     """
     budget = budget or ContextBudget()
     try:
@@ -231,6 +234,12 @@ def build_context(
     participating = None
     if participating_memory_ids is not None:
         participating = {str(x) for x in participating_memory_ids}
+    mtype_map: Dict[str, str] = {}
+    if memory_type_by_id:
+        try:
+            mtype_map = {str(k): str(v) for k, v in dict(memory_type_by_id).items()}
+        except (TypeError, ValueError):
+            mtype_map = {}
 
     # ---------- 记忆 ----------
     memory_texts: List[str] = []
@@ -288,7 +297,11 @@ def build_context(
     # ---------- 画像 ----------
     profile_items: List[Dict[str, Any]] = []
     dropped_profile_ids: set = set()
-    if profile is not None:
+    drop_reasons: Dict[str, str] = {}
+    if profile is not None and not use_memory:
+        # 暂停个人上下文：画像/时间线都是长期记忆派生，必须一起关。
+        dropped.append({"kind": "profile", "id": "*", "reason": "use_memory_off"})
+    if profile is not None and use_memory:
         try:
             snap = profile.snapshot() or {}
         except Exception:  # noqa: BLE001
@@ -301,13 +314,23 @@ def build_context(
                 if str(e.get("status") or "active") != "active":
                     continue
                 # 记忆派生条目：源记忆全部被禁用/删除时，不得借画像复活。
-                if str(e.get("source") or "") == "memory" and participating is not None:
-                    mids = {str(x) for x in (e.get("memory_ids") or [])}
-                    if mids and not (mids & participating):
-                        dropped_profile_ids.add(str(e.get("entry_id") or ""))
-                        dropped.append({"kind": "profile",
-                                        "id": str(e.get("entry_id") or ""),
-                                        "reason": "memory_disabled"})
+                mids = {str(x) for x in (e.get("memory_ids") or [])}
+                if mids and participating is not None and not (mids & participating):
+                    eid = str(e.get("entry_id") or "")
+                    dropped_profile_ids.add(eid)
+                    drop_reasons[eid] = "memory_disabled"
+                    dropped.append({"kind": "profile", "id": eid,
+                                    "reason": "memory_disabled"})
+                    continue
+                # 记忆派生条目：源记忆类型全部不在允许集合内时，同样不得混入。
+                if mids and effective_types is not None and mtype_map:
+                    src_types = {mtype_map.get(m) for m in mids} - {None}
+                    if src_types and not (src_types & effective_types):
+                        eid = str(e.get("entry_id") or "")
+                        dropped_profile_ids.add(eid)
+                        drop_reasons[eid] = "memory_type"
+                        dropped.append({"kind": "profile", "id": eid,
+                                        "reason": "memory_type"})
                         continue
                 val = str(e.get("value"))
                 if _dupe_of_memory(val, memory_texts):
@@ -348,7 +371,7 @@ def build_context(
                                 estimate_tokens(line), "已建兴趣档案", 300 + i))
 
     # ---------- 最近变化 ----------
-    if profile is not None:
+    if profile is not None and use_memory:
         try:
             tl = profile.timeline(days=7) or {}
         except Exception:  # noqa: BLE001
@@ -358,9 +381,10 @@ def build_context(
             if not isinstance(e, dict):
                 continue
             if str(e.get("entry_id") or "") in dropped_profile_ids:
-                # 画像条目因源记忆被禁用而剔除时，时间线里的同一条变更也不得泄露。
-                dropped.append({"kind": "timeline", "id": str(e.get("entry_id") or ""),
-                                "reason": "memory_disabled"})
+                # 画像条目被剔除时，时间线里的同一条变更也不得泄露。
+                eid = str(e.get("entry_id") or "")
+                reason = drop_reasons.get(eid, "memory_disabled")
+                dropped.append({"kind": "timeline", "id": eid, "reason": reason})
                 continue
             when = str(e.get("changed_at") or e.get("created_at") or "")[:10]
             act = str(e.get("action") or "")

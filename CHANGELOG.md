@@ -27,7 +27,8 @@
 - `memory_types` 语义修正：缺失=不限，`[]`=零类型，非法值忽略；服务端 `allowed_memory_types` 只能进一步收窄。
 - `context_used` 新增 `items[{id,type,label,reason,source,confirmed}]` 与 `dropped{privacy,budget,disabled,type}`；保留 `memory/profile/task/timeline` 分组与 `memory_used` 兼容。
 - 记忆被禁用/删除后，由它派生的画像条目与时间线变更同样被剔除（堵住旁路）。
-- 【实测】`tests/test_context_core.py` 8 例。
+- 类型级限制覆盖派生路径：来源类型被排除的画像/时间线块不再进入 system（`dropped.reason=memory_type`）；`use_memory=false` 同时关闭画像与时间线。
+- 【实测】`tests/test_context_core.py` 10 例（含上述两条），全量 125 tests / OK。
 
 ### 备份与契约
 - `GET /export/bundle`、`POST /import/bundle`：记忆（含权限位）+ 画像否认/抑制 + 主动提问设置/静音/问题 + 隐私策略；幂等。【实测】`tests/test_backup_bundle.py`。
@@ -99,3 +100,4 @@
 - 【实测】`git init` + `.gitignore`（用户数据/凭据/日志/备份/构建产物全部排除），初始基线 `e0fcdf6`，开发分支 `develop`。
 - 【实测】用户数据冷备份 `_data_backups/20261203_pre_siu2/`（13 个文件，`siu_state.json` SHA256 与源一致）。
 - 纳入版本管理的文件 70 个，逐一核对不含 `siu_state*` / `settings.json` / `siu_auth.json` / `siu_invites.json` / 邀请码清单 / 打包 zip。
+

@@ -187,3 +187,16 @@ sequenceDiagram
 - `schedule` / `interest` 仍由前端在请求体提供，后端只做预算与拼接，不做来源校验；
 - `timeline` 默认开启，是否默认关闭留给 2.2 决定；
 - 任务类只识别 `memory_type=task`，没有独立任务库。
+
+### 9.5 派生块的类型闸门（2026-12-04 补）
+
+前端实测发现：只发 `memory_types=["goal"]` 时，一条 `preference` 记忆仍通过画像投影进了
+system（`items` 同时出现 profile 与 timeline）。这是检索级过滤没有覆盖派生路径。
+
+修复：`build_context` 接收 `memory_type_by_id`（memory_id → memory_type），对任何带
+`memory_ids` 的画像条目，若其源记忆类型与 `effective_types` 无交集，则连同时间线变更
+一并丢弃，`dropped.reason=memory_type`。同时 `use_memory=false` 时画像与时间线整块关闭
+（`dropped.reason=use_memory_off`），不再只关记忆检索。
+
+单测：`test_profile_derived_from_other_type_not_injected`、
+`test_use_memory_false_drops_profile_and_timeline`。

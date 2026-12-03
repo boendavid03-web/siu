@@ -96,6 +96,27 @@ class ContextCoreTest(unittest.TestCase):
         self.assertTrue(any(d["reason"] == "memory_disabled"
                             for d in res.context_used["dropped_items"]))
 
+    def test_profile_derived_from_other_type_not_injected(self):
+        # 类型级限制不能只作用于检索：preference 记忆经画像投影进入 system 就是绕过。
+        self.um.upsert("interaction_pref", "先讲底层原理", "我偏好先讲底层原理再给结论",
+                       source="memory", memory_ids=[self.m["memory_id"]])
+        res = build_context(_payload(memory_types=["goal"]), store=self.store,
+                            local_model=True, profile=self.um,
+                            memory_type_by_id={self.m["memory_id"]: "preference",
+                                               self.goal["memory_id"]: "goal",
+                                               self.task["memory_id"]: "task"})
+        self.assertNotIn("底层原理", res.system_extra)
+        self.assertTrue(any(d["reason"] == "memory_type"
+                            for d in res.context_used["dropped_items"]))
+
+    def test_use_memory_false_drops_profile_and_timeline(self):
+        self.um.upsert("goal_long", "28Fall", "2028 年秋季申请美国 PhD", source="user")
+        res = build_context(_payload(use_memory=False), store=self.store,
+                            local_model=True, profile=self.um)
+        self.assertNotIn("2028 年秋季申请", res.system_extra)
+        kinds = {i["type"] for i in res.context_used["items"]}
+        self.assertFalse(kinds & {"profile", "timeline"})
+
     def test_context_used_items_match_system(self):
         res = build_context(_payload(), store=self.store, profile=self.um, local_model=True)
         cu = res.context_used
