@@ -9,8 +9,8 @@
 | `feature/siu-2.1-backend` | `d83941e` | 已推送（后端 A–E + 契约 + 测试） |
 | `feature/siu-2.1-frontend` | `7677ddc` | 已推送（前端接入 + 三大面板 + E2E） |
 | `feature/siu-2.1-quality` | `569e898` | 已推送（假模型、隐私扫描、JS 检查、CI） |
-| **`feature/siu-2.1-integration`** | **`ec93ba4`**（本报告提交后可能 +1） | **已推送** |
-| `develop` / `main` | 合并后为集成分支的 merge commit | 见 H2 |
+| **`feature/siu-2.1-integration`** | **`43ae005`** 或其后继 docs 提交（以 main 顶端为准） | **已推送** |
+| `develop` / `main` | 与集成分支同一提交（fast-forward，无 force push） | 已推送 |
 
 `feature/siu-2.1-context-core` @ `bd9da6d` 是上一轮的上下文核心，已包含在 backend 分支出身里。
 
