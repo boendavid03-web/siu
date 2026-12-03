@@ -37,6 +37,8 @@ jobs:
         env:
           SIU_SINGLE_USER: "1"
           SIU_PROXY_PORT: "8799"
+          PYTHONIOENCODING: "utf-8"
+          PYTHONUTF8: "1"
         run: python -m unittest discover -s tests -v
 
       - name: Privacy scan (no secrets, no user data)

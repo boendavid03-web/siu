@@ -188,3 +188,50 @@ E2E 产物：`tests/e2e/e2e_2_1.py`（可复跑）、`tests/e2e/siu_e2e_support.
 脚本默认以自身仓库为后端/前端源，可用 `SIU_BACKEND_ROOT` / `SIU_FRONT_ROOT` 指向其他 worktree。
 
 **仍然未验证**：真实 DeepSeek 端点的远程出站（本轮远程策略只用 `/context/preview` 断言）；GitHub Actions 远端执行；Windows 安装包内嵌 WebView2 的点击回归；真实 8787 实例（未重启，仍跑 2.0）。
+
+
+## 2.1.1 隐私加固测试结果（2026-12-04 · `feature/siu-2.1.1-privacy-hardening`）
+
+```
+python -m unittest discover -s tests -p "test_*.py"
+Ran 148 tests — OK
+
+python tests/e2e/e2e_2_1.py
+== SUMMARY == pass=26 fail=0
+
+python tools/js_syntax_check.py
+[js] ok: 1 file(s)
+
+python tools/privacy_scan.py --strict
+[privacy] clean: 109 files scanned
+```
+
+新增用例（`tests/test_provenance_policy.py`，16 个场景）：
+
+| 编号 | 场景 | 结果 |
+|---|---|---|
+| P01 | 单来源类型限制 | PASS |
+| P02 | 多来源类型限制（goal+preference 融合） | PASS |
+| P03 | 多来源使用权限（enabled+disabled） | PASS |
+| P04 | 多来源敏感等级（normal+sensitive，远程） | PASS |
+| P05/P06 | 时间线独立检查；受限画像在第 7 条（前 6 条之外）仍被拦 | PASS |
+| P07 | 记忆库 1005 条，第 1005 条来源禁用仍被准确拦下 | PASS |
+| P08 | 来源记忆被删除（source_lifecycle） | PASS |
+| P09 | 来源记忆被替代（superseded） | PASS |
+| P10 | 来源 ID 无法解析（provenance_missing） | PASS |
+| P11 | 权限查询异常（provenance_unavailable，fail-closed） | PASS |
+| P12 | 敏感记忆经摘要/改写后仍按来源阻断 | PASS |
+| P13 | `use_memory=false` 关闭记忆+画像+时间线 | PASS |
+| P14 | `memory_types=[]` 全关 | PASS |
+| P15 | `context_used.items` 与实际 system 一致 | PASS |
+| P16 | 同一内容 local 放行 / remote 阻断 | PASS |
+| P17 | 多账号权限隔离（跨账号 ID → missing） | PASS |
+
+出站捕获（`tests/test_provenance_http.py`，假模型监听 `0.0.0.0`、代理指向 `127.0.0.2` 视为远程）：
+
+- 混合来源画像（goal + preference）在 `memory_types=['goal']` 下不出现在请求正文；`/profile/snapshot` 确认条目真实存在。
+- sensitive 记忆及其画像摘要均不出现在远程请求正文；`dropped.privacy >= 1`。
+
+前端兼容（`tests/test_frontend_compat.py`，P18）：禁止参与/否认/永久静音/维度抑制均不再回退旧语义。
+
+**未验证**：真实 DeepSeek 端点；远程真实服务；多账号浏览器 UI；附件独立授权。

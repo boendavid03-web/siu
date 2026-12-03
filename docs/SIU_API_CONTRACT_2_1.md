@@ -122,6 +122,24 @@
 
 类型级限制覆盖派生块：只允许某些 `memory_types` 时，来源类型全部不在允许集合内的画像条目与对应时间线变更也会被剔除（`dropped.reason=memory_type`）；`use_memory=false` 时画像与时间线一并关闭（`dropped.reason=use_memory_off`）。
 
+### 5.1 派生信息的来源规则（2.1.1）
+
+画像、时间线等派生块按 **全部来源** 判定，任一来源不通过则整条不发送：
+
+| `dropped.reason` | 含义 |
+|---|---|
+| `usage_disabled` | 至少一个来源记忆 `usage_enabled=0` |
+| `source_lifecycle` | 至少一个来源是 deleted / superseded |
+| `memory_type` | 至少一个来源类型不在允许集合 |
+| `privacy` | 至少一个来源敏感等级不允许（远程默认只 normal） |
+| `provenance_missing` | 有 `memory_ids` 但查不到记录；或 `source=memory` 却没有来源 ID |
+| `provenance_unavailable` | 权限查询异常（fail-closed，不放宽） |
+
+- 多来源不会"删掉受限来源后继续发送融合内容"。
+- 用户独立填写（`source=user`，无 `memory_ids`）不参与该判定。
+- 时间线逐条独立判定，不依赖画像是否进入上下文。
+- 实现：`siu_context/provenance.py::ProvenancePolicy`；`MemoryStore.get_many(ids)` 按 ID 批量查询，无固定条数窗口。
+
 SSE 帧：`{"delta"}`、`{"attachments"}`、`{"file_refs"}`、`{"memory_used"}`（兼容保留）、`{"context_used"}`、`{"done":true}`。
 
 `context_used` 结构（2.1）：

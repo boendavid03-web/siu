@@ -2,6 +2,24 @@
 
 格式：`日期 | 版本 | 范围 | 变更`。每条变更注明【实测】/【静态】/【未验证】。
 
+## 2026-12-04 ｜ v2.1.1 ｜ 隐私闭环加固
+
+### 来源权限
+- 新增 `siu_context/provenance.py`：派生信息按**全部来源**判定，任一来源被禁用、删除、替代、类型不允许、敏感不允许、无法解析或查询失败 → 整条不发送（不再用"交集"放行融合内容）。
+- `build_context` 对画像和时间线逐条调用统一判定；时间线不再依赖画像前 6 条/预算截断。
+- `MemoryStore.get_many(ids)`：按 ID 批量查询（SQL IN 分块），去掉 `list(limit=1000)` 权限窗口；查询异常 fail-closed。
+- 敏感等级沿来源传播：摘要/改写改变字面量后仍按来源阻断；`scrub_sensitive` 仅作额外防线。
+  - 【实测】`tests/test_provenance_policy.py` 16 例（P01–P17）；`tests/test_provenance_http.py` 2 例真实出站捕获。
+
+### 前端语义
+- 移除误导性兼容：禁止参与不再退回 `/memory/delete`，否认不再退回 `/profile/delete`+本地账本，永久静音不再用 3650 天，维度抑制不再假装本地生效；后端不支持时明确提示升级。
+  - 【实测】`tests/test_frontend_compat.py` 5 例；浏览器 E2E 26/26。
+
+### 工程
+- 修复 CI 在 Windows 上的 `UnicodeEncodeError`（测试输出 ASCII + `PYTHONIOENCODING=utf-8`）。
+- 发布报告移除真实账号标识。
+- 新增 `docs/SIU_2_1_1_PRIVACY_AUDIT.md`、`docs/SIU_2_1_1_UPGRADE_PLAN.md`。
+
 ## 2026-12-04 ｜ v2.1 ｜ Personal Context Core（后端语义收口）
 
 ### 用户控制权落到后端

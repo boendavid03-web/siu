@@ -200,3 +200,35 @@ system（`items` 同时出现 profile 与 timeline）。这是检索级过滤没
 
 单测：`test_profile_derived_from_other_type_not_injected`、
 `test_use_memory_false_drops_profile_and_timeline`。
+
+
+---
+
+## 10. 2.1.1：来源权限（Provenance）
+
+### 10.1 为什么需要
+
+2.1 的类型/权限过滤用"交集"判断：一条画像有多个来源时，只要还有一个来源可用，整条就放行。
+融合内容里被禁用/敏感来源的部分因此可能出站。时间线又只按 `dropped_profile_ids` 过滤，
+画像每维度只取前 6 条，第 7 条之后的受限画像会从时间线漏出去。
+
+### 10.2 判定模型
+
+```
+entry(memory_ids[]) ──> 每个 id: lifecycle → usage → type → sensitivity
+                          └─ 任一失败 → 整条拒绝（reason=第一个失败原因）
+无 memory_ids ──> source=user/manual/explicit → 允许
+                 source=memory → provenance_missing（不完整）
+                 source=inferred → 画像原生，允许（仍受否认/抑制约束）
+查询异常 ──> provenance_unavailable（fail-closed）
+```
+
+### 10.3 数据访问
+
+`MemoryStore.get_many(ids)`：SQL `IN` 分块 400，无 1000 条窗口，包含 deleted/superseded。
+按需查询来源，不预加载全表；查询失败只影响派生块，不影响普通对话。
+
+### 10.4 与遮盖的关系
+
+`scrub_sensitive()` 仍是出站前最后一道字符串遮盖，但权限判定在构建上下文时完成；
+摘要/改写改变字面量后仍会因"来源不允许"被阻断。

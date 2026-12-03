@@ -91,7 +91,8 @@ class MemoryEngineTest(unittest.TestCase):
             self.assertIn(target, ids, "目标记忆必须被检索命中")
         self.assertEqual(ids[0], t1["memory_id"], "top1 必须是最相关的 T1")
         self.assertLessEqual(result["tokens_used"], 1200)
-        print("\n[1000 条检索] 命中 total=%d, tokens_used=%d, 耗时=%.2f ms"
+        # 只用 ASCII 输出：Windows CI 控制台默认 cp1252，中文 print 会抛 UnicodeEncodeError
+        print("\n[1000-memory search] total=%d tokens=%d elapsed=%.2f ms"
               % (result["total"], result["tokens_used"], elapsed_ms))
 
     # 2. 时间/类型过滤 + token_budget 截断 ---------------------------------- #
