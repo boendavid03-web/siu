@@ -334,6 +334,7 @@ class MemoryStore:
         supersedes: Optional[str] = None,
         dedupe: bool = True,
         usage_enabled: bool = True,
+        provenance: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         self._validate_type(memory_type)
         content = self._validate_content(content)
@@ -341,11 +342,33 @@ class MemoryStore:
             raise ValueError("sensitivity 必须是 %s 之一" % sorted(VALID_SENSITIVITY))
         entities = list(entities or [])
         structured = dict(structured or {})
+        if provenance is None and isinstance(structured.get("provenance"), dict):
+            provenance = structured.get("provenance")
+        if provenance:
+            structured["provenance"] = dict(provenance)
 
         with self._lock:
+            # Idempotent retry: same (source, external_id) must not create a
+            # second row or lose newly learned parent sources.
+            if external_id is not None:
+                existing = self._fetch_by_ext(source, str(external_id))
+                if existing is not None:
+                    row = self._row_to_dict(existing)
+                    if provenance:
+                        self._merge_provenance(row["memory_id"], prov=self._provenance(row),
+                                               incoming=provenance)
+                    self._touch(row["memory_id"])
+                    if not self._in_txn:
+                        self._commit()
+                    return self.get(row["memory_id"])
+
             if dedupe:
-                dup = self._find_duplicate(memory_type, content, entities)
+                dup = self._find_duplicate(memory_type, content, entities,
+                                           sensitivity=sensitivity)
                 if dup is not None:
+                    if provenance:
+                        self._merge_provenance(dup["memory_id"], prov=self._provenance(dup),
+                                               incoming=provenance)
                     self._touch(dup["memory_id"])
                     if not self._in_txn:
                         self._commit()
@@ -376,12 +399,63 @@ class MemoryStore:
             assert row is not None
             return row
 
+    @staticmethod
+    def _provenance(row: Dict[str, Any]) -> Dict[str, Any]:
+        structured = (row or {}).get("structured_data") or {}
+        if isinstance(structured, str):
+            try:
+                structured = json.loads(structured or "{}")
+            except (ValueError, TypeError):
+                structured = {}
+        prov = structured.get("provenance") if isinstance(structured, dict) else None
+        if isinstance(prov, str):
+            try:
+                prov = json.loads(prov or "{}")
+            except (ValueError, TypeError):
+                prov = {}
+        return dict(prov) if isinstance(prov, dict) else {}
+
+    def _merge_provenance(self, memory_id: str, *, prov: Dict[str, Any],
+                          incoming: Dict[str, Any]) -> None:
+        """Union parent IDs when a duplicate/retry carries new lineage.
+
+        A duplicate is still the same content, but it may have been observed in
+        a new question whose evidence is different. Losing the new parent would
+        let a later permission change look safer than it really is.
+        """
+        merged = dict(prov or {})
+        parents = []
+        for source in (merged.get("parents"), (incoming or {}).get("parents")):
+            for item in source or []:
+                s = str(item or "").strip()
+                if s and s not in parents:
+                    parents.append(s)
+        merged["parents"] = parents[:32]
+        origins = []
+        for source in (merged.get("origins"), [merged.get("origin")],
+                       (incoming or {}).get("origins"), [(incoming or {}).get("origin")]):
+            for item in source or []:
+                s = str(item or "").strip()
+                if s and s not in origins:
+                    origins.append(s)
+        if origins:
+            merged["origins"] = origins
+            merged["origin"] = origins[-1]
+        row = self.get(memory_id)
+        if not row:
+            return
+        structured = dict(row.get("structured_data") or {})
+        structured["provenance"] = merged
+        self.update(memory_id, structured=structured)
+
     def _find_duplicate(
-        self, memory_type: str, content: str, entities: List[str]
+        self, memory_type: str, content: str, entities: List[str],
+        *, sensitivity: str = "normal"
     ) -> Optional[Dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT * FROM memories WHERE user_id = ? AND memory_type = ? AND status = 'active'",
-            (self.user_id, memory_type),
+            "SELECT * FROM memories WHERE user_id = ? AND memory_type = ?"
+            " AND status = 'active' AND usage_enabled = 1 AND sensitivity = ?",
+            (self.user_id, memory_type, sensitivity),
         ).fetchall()
         best: Optional[sqlite3.Row] = None
         # 去重以字符级 2-gram Jaccard 为准，避免实体重叠把纯文本高相似压到阈值以下。

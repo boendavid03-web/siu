@@ -22,10 +22,12 @@
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timedelta
+from difflib import SequenceMatcher
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -231,10 +233,25 @@ class ProactiveEngine:
                 ("feedback", "TEXT"),
                 ("delivered_at", "TEXT"),
                 ("evidence_ids", "TEXT NOT NULL DEFAULT '[]'"),
+                ("claimed_at", "TEXT"),
+                ("claimed_from", "TEXT"),
             ):
                 if name not in cols:
                     conn.execute("ALTER TABLE proactive_questions ADD COLUMN %s %s"
                                  % (name, ddl))
+            # A process crash must not leave a question permanently in
+            # 'answering'. Recover only claims old enough that no healthy
+            # request can still own them.
+            cutoff = (datetime.now() - timedelta(minutes=15)).replace(
+                microsecond=0).isoformat()
+            conn.execute(
+                "UPDATE proactive_questions SET status = CASE"
+                " WHEN extraction IS NOT NULL AND extraction NOT IN ('', '{}')"
+                " THEN 'pending_confirm' ELSE 'pending' END,"
+                " claimed_at = NULL, claimed_from = NULL"
+                " WHERE status = 'answering' AND"
+                " (claimed_at IS NULL OR claimed_at < ?)",
+                (cutoff,))
             conn.commit()
 
     # ------------------------------------------------------------------
@@ -582,14 +599,17 @@ class ProactiveEngine:
                 (self.user_id, since, int(limit))).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
-    def claim_answer(self, qid):
-        """并发回答的抢占：pending -> answering，只有抢到的请求能继续写库。"""
+    def claim_answer(self, qid, *, expected_status="pending"):
+        """Atomic claim for answering or confirmation."""
+        if expected_status not in ("pending", "pending_confirm"):
+            raise ValueError("invalid claim status")
         with self._lock:
             conn = self._connect()
             cur = conn.execute(
-                "UPDATE proactive_questions SET status = 'answering'"
-                " WHERE qid = ? AND user_id = ? AND status = 'pending'",
-                (qid, self.user_id))
+                "UPDATE proactive_questions SET status = 'answering',"
+                " claimed_at = ?, claimed_from = ?"
+                " WHERE qid = ? AND user_id = ? AND status = ?",
+                (_now_iso(), expected_status, qid, self.user_id, expected_status))
             conn.commit()
             return cur.rowcount > 0
 
@@ -597,19 +617,21 @@ class ProactiveEngine:
         with self._lock:
             conn = self._connect()
             conn.execute(
-                "UPDATE proactive_questions SET status = ?"
+                "UPDATE proactive_questions SET status = ?,"
+                " claimed_at = NULL, claimed_from = NULL"
                 " WHERE qid = ? AND user_id = ? AND status = 'answering'",
                 (status, qid, self.user_id))
             conn.commit()
 
-    def set_extraction(self, qid, extraction, *, status="pending_confirm"):
+    def set_extraction(self, qid, extraction, *, status="pending_confirm", answer=None):
         with self._lock:
             conn = self._connect()
             cur = conn.execute(
-                "UPDATE proactive_questions SET extraction = ?, status = ?, answered_at = ?"
+                "UPDATE proactive_questions SET extraction = ?, status = ?, answered_at = ?,"
+                " answer = COALESCE(?, answer)"
                 " WHERE qid = ? AND user_id = ? AND status IN ('pending', 'pending_confirm', 'answering')",
                 (json.dumps(extraction or {}, ensure_ascii=False), status,
-                 _now_iso(), qid, self.user_id))
+                 _now_iso(), answer, qid, self.user_id))
             conn.commit()
             return cur.rowcount > 0
 
@@ -659,12 +681,37 @@ class ProactiveEngine:
                 active.add(r["topic"])
         return active
 
+    @staticmethod
+    def _topic_norm(topic):
+        return re.sub(r"[\s\W_]+", "", str(topic or "").casefold())
+
+    @classmethod
+    def topic_matches(cls, left, right):
+        """Conservative topic identity, not a semantic embedding.
+
+        Exact normalization catches punctuation/spacing variants; a very high
+        sequence ratio catches small rewrites. It deliberately does not claim
+        to solve true synonymy (world model vs 世界模型); that needs an explicit
+        alias or a human-reviewed mapping.
+        """
+        a, b = cls._topic_norm(left), cls._topic_norm(right)
+        if not a or not b:
+            return False
+        if a == b:
+            return True
+        if min(len(a), len(b)) >= 3 and (a in b or b in a):
+            return True
+        return SequenceMatcher(None, a, b).ratio() >= 0.9
+
+    def _topic_hit(self, topic, values):
+        return any(self.topic_matches(topic, x) for x in (values or []))
+
     def _topic_allowed(self, topic, settings, now=None):
-        if topic in settings["block_topics"]:
+        if self._topic_hit(topic, settings["block_topics"]):
             return False, "blocked_topic"
-        if settings["allow_topics"] and topic not in settings["allow_topics"]:
+        if settings["allow_topics"] and not self._topic_hit(topic, settings["allow_topics"]):
             return False, "not_in_allowlist"
-        if topic in self._muted_topics(now or datetime.now()):
+        if self._topic_hit(topic, self._muted_topics(now or datetime.now())):
             return False, "muted_topic"
         if self.feedback is not None:
             try:

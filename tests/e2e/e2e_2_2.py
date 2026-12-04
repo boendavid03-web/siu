@@ -89,6 +89,7 @@ def main():
         be.req("/understanding/settings", "POST", {
             "mode": "llm", "daily_llm_calls": 20, "max_questions_per_run": 2,
             "cooldown_minutes": 0, "auto_save": True, "require_confirm": False,
+            "auto_analyze": True,
             "allow_followup": False, "feedback_learning": True})
         question = {"questions": [{
             "question": "最近你连续记录世界模型，这是阶段性探索还是长期方向？",

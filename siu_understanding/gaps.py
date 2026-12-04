@@ -234,10 +234,20 @@ class GapStore:
 class GapDetector:
     """从真实记录中识别缺口。只读，不写缺口表（由 service 决定是否落库）。"""
 
-    def __init__(self, user_model, memory_store, user_id):
+    def __init__(self, user_model, memory_store, user_id, *, policy=None):
         self.um = user_model
         self.mem = memory_store
         self.user_id = str(user_id)
+        self.policy = policy
+
+    def _allowed(self, row, *, memory=False):
+        if self.policy is None:
+            return True  # local-only inspection; outbound service always supplies policy
+        try:
+            verdict = self.policy.check_memory(row) if memory else self.policy.check(row)
+            return verdict.allowed
+        except Exception:
+            return False
 
     def _memories(self, since=None, limit=1000):
         if self.mem is None:
@@ -253,11 +263,12 @@ class GapDetector:
             return []
         if isinstance(got, dict):
             got = got.get("items") or []
-        return [x for x in got if isinstance(x, dict)]
+        return [x for x in got if isinstance(x, dict) and self._allowed(x, memory=True)]
 
     def _profile(self):
         try:
-            return (self.um.list() or {}).get("items") or []
+            return [e for e in (self.um.list() or {}).get("items") or []
+                    if self._allowed(e)]
         except Exception:  # noqa: BLE001
             return []
 
@@ -348,7 +359,8 @@ class GapDetector:
 
     def _stale(self, now):
         try:
-            rows = self.um.stale(days=45, now=now) or []
+            rows = [e for e in self.um.stale(days=45, now=now) or []
+                    if self._allowed(e)]
         except Exception:  # noqa: BLE001
             rows = []
         out = []
@@ -384,8 +396,8 @@ class GapDetector:
             out.append({
                 "gap_type": "conflict", "topic": e.get("dimension"),
                 "dimension": e.get("dimension"), "key": str(e.get("key") or "")[:80],
-                "description": "该条目被用户纠正过（旧值：%s），需要确认现在仍然成立"
-                               % str(h.get("old_value") or "")[:60],
+                # Historical old_value has no independently verified provenance.
+                "description": "该条目被用户纠正过，需要确认现在仍然成立",
                 "evidence_ids": mids + [e.get("entry_id")],
                 "evidence_memory_ids": mids,
                 "evidence_summary": str(e.get("value"))[:120],

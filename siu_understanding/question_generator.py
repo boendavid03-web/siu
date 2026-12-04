@@ -94,9 +94,26 @@ def _similar(a, b):
     return SequenceMatcher(None, na, nb).ratio()
 
 
+def _bigrams(text):
+    cleaned = re.sub(r"[\s\W_]+", "", str(text or "").casefold())
+    return {cleaned[i:i + 2] for i in range(max(0, len(cleaned) - 1))}
+
+
+def _lexically_supported(text, support, minimum=2):
+    """Cheap guard against a real evidence ID paired with invented content.
+
+    This is not entailment and must not be described as semantic truth. It only
+    rejects a question that shares almost nothing with the gap/evidence text it
+    claims to be about; a human/eval layer still has to judge paraphrase quality.
+    """
+    if not support:
+        return True
+    return len(_bigrams(text) & _bigrams(support)) >= minimum
+
+
 def validate_questions(raw, *, allowed_evidence_ids, allowed_topics=None,
                        allowed_dimensions=None, existing_questions=(),
-                       max_questions=3):
+                       max_questions=3, support_text=""):
     """校验模型输出。返回 ``(accepted, rejected)``，rejected 带稳定原因。"""
     allowed_ids = {str(x) for x in (allowed_evidence_ids or []) if str(x).strip()}
     topics = set(allowed_topics) if allowed_topics is not None else None
@@ -162,6 +179,9 @@ def validate_questions(raw, *, allowed_evidence_ids, allowed_topics=None,
         if any(x not in allowed_ids for x in ev):
             rejected.append({"index": idx, "reason": "fabricated_evidence"})
             continue
+        if not _lexically_supported(text + " " + why, support_text):
+            rejected.append({"index": idx, "reason": "unsupported_by_evidence"})
+            continue
         sens = str(q.get("sensitivity") or "normal")
         if sens not in SENSITIVITIES:
             rejected.append({"index": idx, "reason": "bad_sensitivity"})
@@ -182,6 +202,34 @@ def validate_questions(raw, *, allowed_evidence_ids, allowed_topics=None,
     return accepted, rejected
 
 
+_GAP_TYPE_ORDER = {
+    "conflict": 0, "changing": 1, "unfinished": 2, "uncertain": 3,
+    "unexplored": 4, "stale": 5, "missing": 6,
+}
+_PRIORITY_ORDER = {"P0": 0, "P1": 1, "P2": 2}
+
+
+def _rank_gaps(gaps):
+    """Evidence-backed, situational gaps before generic empty dimensions.
+
+    A plain ``gaps[:8]`` lets eight empty profile dimensions crowd out a
+    concrete interest change or an unfinished task, which makes the prompt
+    less useful and hides the only gap the user can actually act on.
+    This ordering is deterministic and explainable; it is not a learned
+    estimate of information gain.
+    """
+    def key(g):
+        ev = len(g.get("evidence_memory_ids") or []) + len(g.get("evidence_ids") or [])
+        return (
+            _GAP_TYPE_ORDER.get(str(g.get("gap_type") or ""), 9),
+            _PRIORITY_ORDER.get(str(g.get("priority") or ""), 9),
+            -ev,
+            -float(g.get("confidence") or 0.0),
+            str(g.get("topic") or ""),
+        )
+    return sorted(list(gaps or []), key=key)
+
+
 class QuestionGenerator:
     """把缺口变成问题；LLM 不可用时退回确定性模板。"""
 
@@ -191,7 +239,7 @@ class QuestionGenerator:
     # -- prompt ---------------------------------------------------------
     def build_prompt(self, gaps, entries, goal=None):
         g_lines = []
-        for g in gaps[:8]:
+        for g in _rank_gaps(gaps)[:8]:
             g_lines.append("- [%s] topic=%s %s（证据：%s）" % (
                 g.get("gap_type"), g.get("topic"), g.get("description"),
                 ",".join(g.get("evidence_memory_ids") or []) or "无"))
@@ -235,11 +283,18 @@ class QuestionGenerator:
                 if raw is None:
                     meta["error"] = "bad_json"
                 else:
+                    support_parts = []
+                    for g in _rank_gaps(gaps)[:8]:
+                        support_parts += [g.get("topic"), g.get("description"),
+                                          g.get("evidence_summary")]
+                    for e in entries[:12]:
+                        support_parts += [e.get("text"), e.get("label")]
                     ok, bad = validate_questions(
                         raw, allowed_evidence_ids=allowed_evidence_ids,
                         allowed_topics=allowed_topics,
                         existing_questions=existing_questions,
-                        max_questions=max_questions)
+                        max_questions=max_questions,
+                        support_text="\n".join(str(x or "") for x in support_parts))
                     meta["rejected"] = bad
                     if ok:
                         meta["mode"] = "llm"
@@ -257,7 +312,7 @@ class QuestionGenerator:
     # -- 确定性降级 -----------------------------------------------------
     def rules(self, gaps, max_questions=2):
         out = []
-        for g in gaps:
+        for g in _rank_gaps(gaps):
             if len(out) >= max_questions:
                 break
             q = self._rule_question(g)
