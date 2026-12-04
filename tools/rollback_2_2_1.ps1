@@ -9,8 +9,8 @@
 #   3. 代码回退到 bd9da6d 由操作者单独执行（本脚本只恢复数据）。
 param(
     [switch]$Execute,
-    [string]$LiveRoot = 'C:\Users\DBY\Desktop\SIU-lines\ui-prototype',
-    [string]$BackupDir = 'C:\Users\DBY\Desktop\SIU-lines\upgrade_backups\2.2.1-prep-20261204-093702',
+    [string]$LiveRoot = "$env:USERPROFILE\Desktop\SIU-lines\ui-prototype",
+    [string]$BackupDir = "$env:USERPROFILE\Desktop\SIU-lines\upgrade_backups\2.2.1-prep-20261204-093702",
     [string]$OldCommit = 'bd9da6dcbeabc306b1e4fe0574c8978e3927365f'
 )
 
