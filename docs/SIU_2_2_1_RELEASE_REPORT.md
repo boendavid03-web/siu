@@ -141,9 +141,14 @@ AssertionError: '公开主题' not found in '...【缺口】...'
 
 ## 10. 真实实例升级准备状态
 
-- 未连接、未停止、未写入 `127.0.0.1:8787`。
-- 已准备/沿用：`docs/SIU_2_1_1_UPGRADE_PLAN.md` 的 SQLite Backup API 一致性备份、JSON 状态备份、模型配置安全备份、隔离启动、回滚思路。
-- 尚未执行：当前运行版本识别、真实备份、迁移 dry-run、新版本隔离启动、PWA 缓存验证、PySide6 桌面端兼容性、回滚脚本实跑。
+- 未停止、未替换、未迁移 `127.0.0.1:8787`。
+- 已完成只读识别：真实实例为 2.1 后期代码 `bd9da6d`，运行目录 `<用户目录>\Desktop\SIU-lines\ui-prototype`，PID 7824，端口 8787；守护任务 `SIU Guard`；桌面壳 PySide6 `6.11.2`（pywebview 未安装）。
+- 已完成一致性备份：`<用户目录>\Desktop\SIU-lines\upgrade_backups\2.2.1-prep-20261204-093702`，12 个文件，SQLite Backup API，`integrity_check=ok`，`memories=4`、`proactive_questions=9`。
+- 已完成迁移 dry-run：在备份副本上建 5 张 `understanding_*` 表，旧数据保留，`integrity_check=ok`，`auto_analyze=False`。
+- 已完成 2.2.1 隔离启动：端口 8899，`/health` 200、`/` 200、`manifest.webmanifest` 200，未调用模型；已停止隔离进程。
+- 未验证：真实实例停换、PWA 离线旧壳、PySide6 桌面实开、回滚实跑。
+- 回滚脚本 `tools/rollback_2_2_1.ps1` 默认 dry-run 已跑通；`-Execute` 未对真实实例执行。
+- 详细步骤与回滚：`docs/SIU_2_2_1_UPGRADE_PLAN.md`。
 - 升级确认入口：需用户明确确认后，才可停止/替换/迁移真实实例。
 
 ## 11. 尚未验证的能力
@@ -153,3 +158,4 @@ AssertionError: '公开主题' not found in '...【缺口】...'
 - 移动端/Safari/Firefox；
 - 真实用户数据迁移与回滚；
 - SIU Studio（2.3，未开始实现）。
+
