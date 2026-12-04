@@ -5,7 +5,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>SIU · System + You</title>
   <link rel="manifest" href="/manifest.webmanifest" />
-  <meta name="theme-color" content="#f7f5ef" />
+  <meta name="theme-color" id="siuThemeColor" content="#f7f5ef" />
+  <script>
+    /* 主题先行：在样式表与首屏内容绘制之前定下深浅色，刷新时不会先闪一帧白色。
+       读取 localStorage 里的界面偏好（键 siu_ui_v1，与设置面板同一份），
+       theme = light / dark / auto；auto 跟随系统，也是首次使用的默认值。
+       仅用于预览的临时覆盖：URL 带 ?theme=light|dark|auto 时优先生效，但不写回存储。 */
+    (function () {
+      var PREF = 'auto';
+      try {
+        var raw = localStorage.getItem('siu_ui_v1');
+        if (raw) {
+          var v = JSON.parse(raw).theme;
+          if (v === 'light' || v === 'dark' || v === 'auto') PREF = v;
+        }
+      } catch (e) { /* 存储不可用时按跟随系统处理 */ }
+      var q = (location.search.match(/[?&]theme=(light|dark|auto)(?=&|$)/) || [])[1];
+      if (q) PREF = q;
+      var sysDark = false;
+      try { sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) { /* 忽略 */ }
+      var dark = PREF === 'dark' || (PREF === 'auto' && sysDark);
+      var root = document.documentElement;
+      root.setAttribute('data-theme', dark ? 'dark' : 'light');
+      root.setAttribute('data-theme-pref', PREF);
+      root.style.colorScheme = dark ? 'dark' : 'light';
+      var meta = document.getElementById('siuThemeColor');
+      if (meta) meta.setAttribute('content', dark ? '#1e1d1a' : '#f7f5ef');
+    })();
+  </script>
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -29,6 +56,9 @@
       --border-strong: #d4cfc2;
       --accent: #c96442;
       --accent-hover: #aa5033;
+      /* 实心按钮专用：深色下压深一档保证白字可读 */
+      --accent-solid: #c96442;
+      --accent-solid-hover: #aa5033;
       --accent-soft: #f2ded4;
       --accent-faint: #f8ece6;
       --sage: #687a65;
@@ -38,10 +68,33 @@
       --blue: #5e737d;
       --blue-soft: #e6edef;
       --shadow: 0 12px 40px rgba(60, 50, 35, .07);
+      /* 语义色：浅色取值与改造前的硬编码颜色逐项一致，深色在下方整块替换 */
+      --danger: #b4372f;
+      --danger-text: #b4463c;
+      --danger-strong: #7f241d;
+      --danger-soft: rgba(180, 55, 47, .07);
+      --danger-faint: rgba(180, 55, 47, .05);
+      --danger-edge: #8a6a63;
+      --success: #4a7a3a;
+      --success-soft: #eef3ea;
+      --warn-fg: #9a6a2a;
+      --warn-soft: #fdf3e6;
+      --accent-veil: rgba(192, 86, 63, .06);
+      --accent-veil-soft: rgba(192, 86, 63, .05);
+      --accent-veil-faint: rgba(192, 86, 63, .035);
+      --field: #faf8f2;
+      --field-border: #d9d5ca;
+      --badge-soft: #e8d7cc;
+      --badge-fg: #8a3f2f;
+      --knob: #fff;
+      --overlay: rgba(35, 30, 24, .32);
+      --overlay-soft: rgba(35, 30, 24, .18);
+      --overlay-strong: rgba(24, 23, 20, .62);
+      --selection: rgba(201, 100, 66, .18);
       --serif: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
       --sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     }
-    body[data-theme="dark"] {
+    :root[data-theme="dark"], body[data-theme="dark"] {
       --canvas: #24231f;
       --canvas-deep: #1e1d1a;
       --sidebar: #292823;
@@ -51,13 +104,15 @@
       --text: #eeeae0;
       --text-soft: #c5c0b5;
       --muted: #9f998d;
-      --faint: #7e786e;
+      --faint: #918b7e;
       --border: #454239;
       --border-strong: #595449;
       --accent: #d17a58;
       --accent-hover: #df8c6c;
+      --accent-solid: #b1552f;
+      --accent-solid-hover: #a34c2a;
       --accent-soft: #51372d;
-      --accent-faint: #3b2f28;
+      --accent-faint: #33281f;
       --sage: #9caf96;
       --sage-soft: #354033;
       --amber: #d0a66c;
@@ -65,9 +120,36 @@
       --blue: #9db5be;
       --blue-soft: #303d41;
       --shadow: 0 16px 44px rgba(0, 0, 0, .2);
+      --danger: #e0908a;
+      --danger-text: #e49a92;
+      --danger-strong: #f0b3ac;
+      --danger-soft: rgba(224, 144, 138, .12);
+      --danger-faint: rgba(224, 144, 138, .08);
+      --danger-edge: #b58a84;
+      --success: #a6c79b;
+      --success-soft: #2f3c2c;
+      --warn-fg: #dcb07a;
+      --warn-soft: #3f362a;
+      --accent-veil: rgba(209, 122, 88, .14);
+      --accent-veil-soft: rgba(209, 122, 88, .1);
+      --accent-veil-faint: rgba(209, 122, 88, .07);
+      --field: #2b2a25;
+      --field-border: #4a473e;
+      --badge-soft: #4a3229;
+      --badge-fg: #e8b6a6;
+      --knob: #f4f1e8;
+      --overlay: rgba(0, 0, 0, .58);
+      --overlay-soft: rgba(0, 0, 0, .46);
+      --overlay-strong: rgba(0, 0, 0, .68);
+      --selection: rgba(209, 122, 88, .26);
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
+    /* 根元素先铺底色：body 还没建出来时也不会露出浏览器默认白底 */
+    html { background: var(--canvas); }
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+    ::selection { background: var(--selection); color: inherit; }
     body { font-family: var(--sans); background: var(--canvas); color: var(--text); font-size: 14px; line-height: 1.65; overflow: hidden; }
     button, input, textarea { font: inherit; }
     button { color: inherit; }
@@ -100,7 +182,7 @@
     .assistant-message.siu-no-pet .assistant-avatar { gap: 0; }
     @keyframes siuPetFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
     @media (prefers-reduced-motion: reduce) { .siu-msg-img { animation: none; transition: none; } }
-    .new-chat { width: 100%; border: 0; border-radius: 11px; background: var(--accent); color: #fffaf5; padding: 11px 14px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; font-weight: 500; transition: background .2s, transform .2s; }
+    .new-chat { width: 100%; border: 0; border-radius: 11px; background: var(--accent-solid); color: #fffaf5; padding: 11px 14px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; font-weight: 500; transition: background .2s, transform .2s; }
     .new-chat:hover { background: var(--accent-hover); transform: translateY(-1px); }
     .search-box { margin: 15px 2px 12px; height: 36px; display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 0 10px; border: 1px solid transparent; border-radius: 9px; }
     .search-box:focus-within { border-color: var(--border-strong); background: var(--surface-soft); }
@@ -184,8 +266,8 @@
     .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
     .soft-button { border: 1px solid var(--border); background: var(--surface); color: var(--text-soft); border-radius: 8px; padding: 7px 11px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: border .2s, color .2s, background .2s; }
     .soft-button:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-faint); }
-    .soft-button.primary { background: var(--accent); color: white; border-color: var(--accent); }
-    .soft-button.primary:hover { background: var(--accent-hover); }
+    .soft-button.primary { background: var(--accent-solid); color: white; border-color: var(--accent-solid); }
+    .soft-button.primary:hover { background: var(--accent-solid-hover); }
     .soft-button.done { color: var(--sage); background: var(--sage-soft); border-color: transparent; }
     .split-records { margin: 13px 0 4px; display: grid; gap: 7px; }
     .split-record { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); background: var(--surface-soft); border-radius: 10px; padding: 9px 12px; }
@@ -220,8 +302,8 @@
     .composer-tools { display: flex; align-items: center; gap: 4px; }
     .icon-button { width: 30px; height: 30px; border: 0; background: transparent; color: var(--muted); border-radius: 8px; display: grid; place-items: center; cursor: pointer; }
     .icon-button:hover { background: var(--surface-hover); color: var(--text); }
-    .send-button { width: 32px; height: 32px; border: 0; border-radius: 10px; background: var(--accent); color: white; display: grid; place-items: center; cursor: pointer; }
-    .send-button:hover { background: var(--accent-hover); }
+    .send-button { width: 32px; height: 32px; border: 0; border-radius: 10px; background: var(--accent-solid); color: white; display: grid; place-items: center; cursor: pointer; }
+    .send-button:hover { background: var(--accent-solid-hover); }
     .send-button:disabled { opacity: .45; cursor: default; }
     .composer-note { color: var(--faint); font-size: 9px; text-align: center; margin-top: 7px; }
 
@@ -953,6 +1035,53 @@ h1, h2, h3, p, strong, small, li,
   .siu-search-info { min-height: 38px; }
 }
 
+    /* ==========================================================================
+       深色模式补充层（只在深色下生效，浅色一行都不覆盖）
+       —— 变量负责大面积配色，这里补原生控件、代码块 / 表格、遮罩与阴影这类
+          变量管不到的细节。
+       ========================================================================== */
+
+    /* 遮罩：深色下用纯黑半透明，比暖棕遮罩更干净 */
+    :root[data-theme="dark"] .drawer-backdrop,
+    :root[data-theme="dark"] .sidebar-backdrop { background: var(--overlay-soft); }
+    :root[data-theme="dark"] .modal-backdrop { background: var(--overlay); }
+
+    /* 原生控件跟随主题：避免深色下冒出白底输入框与白色下拉面板 */
+    :root[data-theme="dark"] input,
+    :root[data-theme="dark"] textarea,
+    :root[data-theme="dark"] select { color: var(--text); }
+    :root[data-theme="dark"] input::placeholder,
+    :root[data-theme="dark"] textarea::placeholder { color: var(--muted); }
+    :root[data-theme="dark"] input[type="time"],
+    :root[data-theme="dark"] input[type="date"],
+    :root[data-theme="dark"] select {
+      background: var(--field);
+      border: 1px solid var(--field-border);
+      border-radius: 8px;
+      padding: 4px 8px;
+    }
+    :root[data-theme="dark"] option { background: var(--surface); color: var(--text); }
+    :root[data-theme="dark"] input[type="checkbox"] { accent-color: var(--accent); }
+
+    /* 对话内 Markdown：表格（浅色同样适用，用变量取值） */
+    .siu-live-md table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12.5px; }
+    .siu-live-md th,
+    .siu-live-md td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+    .siu-live-md th { background: var(--surface-soft); font-weight: 600; }
+    .siu-live-md tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface-soft) 55%, transparent); }
+
+    /* 代码块：深色下压到比卡片更深一档，边界更清楚 */
+    :root[data-theme="dark"] .siu-code,
+    :root[data-theme="dark"] .siu-inline-code { background: var(--canvas-deep); border-color: var(--border); color: var(--text); }
+
+    /* 像素小人：深色下别过曝，阴影跟着变深 */
+    :root[data-theme="dark"] .siu-msg-img { filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .45)) saturate(.96); }
+
+    /* 悬停阴影在深色下加重，避免“灰雾” */
+    :root[data-theme="dark"] .life-card:hover,
+    :root[data-theme="dark"] .panel:hover,
+    :root[data-theme="dark"] .timeline-event:hover { box-shadow: 0 2px 10px rgba(0, 0, 0, .28); }
+
   </style>
 </head>
 <body>
@@ -1599,7 +1728,11 @@ h1, h2, h3, p, strong, small, li,
     $('#modalBackdrop').addEventListener('click', e => { if (e.target === $('#modalBackdrop')) closeModal(); });
     $('#menuButton').addEventListener('click', () => { $('#sidebar').classList.add('open'); $('#sidebarBackdrop').classList.add('open'); });
     $('#sidebarBackdrop').addEventListener('click', closeMobileSidebar);
-    $('#themeButton').addEventListener('click', () => { const dark = document.body.dataset.theme === 'dark'; document.body.dataset.theme = dark ? '' : 'dark'; $('#themeIcon').setAttribute('href', dark ? '#i-moon' : '#i-sun'); });
+    $('#themeButton').addEventListener('click', () => {
+      // 顶栏按钮只在浅色 / 深色之间切换，并写回偏好；跟随系统请到设置面板选
+      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      if (typeof siuSetTheme === 'function') siuSetTheme(isDark ? 'light' : 'dark');
+    });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeDrawer(); closeModal(); closeMobileSidebar(); } });
 
     renderChips();
@@ -1794,11 +1927,11 @@ h1, h2, h3, p, strong, small, li,
   }
 
   function toggleTheme() {
-    const dark = document.body.dataset.theme === 'dark';
-    document.body.dataset.theme = dark ? '' : 'dark';
-    const icon = $('#themeIcon');
-    if (icon) icon.setAttribute('href', dark ? '#i-moon' : '#i-sun');
-    patchToast(dark ? '已切回浅色（示例）' : '已切到深色（示例）');
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const st = (typeof siuSetTheme === 'function')
+      ? siuSetTheme(isDark ? 'light' : 'dark')
+      : { dark: !isDark };
+    patchToast(st.dark ? '已切到深色' : '已切回浅色');
   }
 
   /* =====================================================================
@@ -4906,7 +5039,7 @@ h1, h2, h3, p, strong, small, li,
 
   const UI_KEY = 'siu_ui_v1';
   const UI_DEFAULTS = {
-    theme: 'light', density: 'cozy', simple: false,
+    theme: 'auto', density: 'cozy', simple: false,
     pushes: {
       work: { enabled: false, tid: '', time: '08:30', tags: [], last: '' },
       life: { enabled: false, tid: '', time: '21:30', tags: [], last: '' }
@@ -4938,22 +5071,69 @@ h1, h2, h3, p, strong, small, li,
   }
 
   function applyUI() {
-    const dark = uiPrefs.theme === 'dark' || (uiPrefs.theme === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.body.dataset.theme = dark ? 'dark' : '';
-    const icon = document.getElementById('themeIcon');
-    if (icon) icon.setAttribute('href', dark ? '#i-sun' : '#i-moon');
+    siuPaintTheme();
     document.body.classList.toggle('ui-compact', uiPrefs.density === 'compact');
     document.body.classList.toggle('ui-simple', !!uiPrefs.simple);
   }
 
-  // 顶栏月亮按钮也同步到偏好里，刷新后不丢
-  document.addEventListener('click', function (e) {
-    if (!e.target.closest('#themeButton')) return;
-    setTimeout(function () {
-      uiPrefs.theme = document.body.dataset.theme === 'dark' ? 'dark' : 'light';
-      saveUI();
-    }, 0);
-  });
+  /* ---------------- 主题：一处判定，三处入口共用（设置面板 / 顶栏按钮 / 系统切换） ----------------
+     偏好只存三种值：light / dark / auto；auto 跟随系统，也是首次使用的默认值。
+     <html data-theme="light|dark"> 是唯一的生效标记，head 里的先行脚本刷新时先设一次，
+     这里在偏好变化时再设一次，保证不出现“先浅色一帧再变深”的闪白。 */
+
+  const SIU_THEME_COLOR = { light: '#f7f5ef', dark: '#1e1d1a' };
+
+  // 预览用：URL 带 ?theme=light|dark|auto 时只影响渲染，不写回偏好（截图 / 验收时省得来回改设置）；
+  // 用户一旦在设置里明确选了主题，就以用户选择为准，预览值作废。
+  let SIU_THEME_PREVIEW = (function () {
+    try { return (location.search.match(/[?&]theme=(light|dark|auto)(?=&|$)/) || [])[1] || ''; } catch (e) { return ''; }
+  })();
+
+  function siuThemePref() {
+    if (SIU_THEME_PREVIEW) return SIU_THEME_PREVIEW;
+    const v = uiPrefs && uiPrefs.theme;
+    return (v === 'light' || v === 'dark') ? v : 'auto';
+  }
+
+  function siuSystemDark() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) { return false; }
+  }
+
+  function siuPaintTheme() {
+    const pref = siuThemePref();
+    const dark = pref === 'dark' || (pref === 'auto' && siuSystemDark());
+    const root = document.documentElement;
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    root.setAttribute('data-theme-pref', pref);
+    try { root.style.colorScheme = dark ? 'dark' : 'light'; } catch (e) { /* 忽略 */ }
+    if (document.body) {
+      // body 上的标记保留给旧的 body[data-theme="dark"] 规则，与 html 保持一致
+      document.body.dataset.theme = dark ? 'dark' : '';
+      document.body.dataset.themePref = pref;
+    }
+    const meta = document.getElementById('siuThemeColor');
+    if (meta) meta.setAttribute('content', dark ? SIU_THEME_COLOR.dark : SIU_THEME_COLOR.light);
+    const icon = document.getElementById('themeIcon');
+    if (icon) icon.setAttribute('href', dark ? '#i-sun' : '#i-moon');
+    return { pref: pref, dark: dark };
+  }
+
+  // 设置面板 / 顶栏按钮统一走这里：改偏好 → 立即生效 → 持久化
+  function siuSetTheme(pref, opts) {
+    const next = (pref === 'light' || pref === 'dark') ? pref : 'auto';
+    uiPrefs.theme = next;
+    SIU_THEME_PREVIEW = '';   // 手动选择后不再受 URL 预览参数影响
+    if (!opts || opts.persist !== false) saveUI();
+    return siuPaintTheme();
+  }
+
+  // 跟随系统时，系统切换深浅色要立刻跟着变（监听只注册一次）
+  if (window.matchMedia) {
+    const mqDark = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemTheme = function () { if (siuThemePref() === 'auto') siuPaintTheme(); };
+    if (mqDark.addEventListener) mqDark.addEventListener('change', onSystemTheme);
+    else if (mqDark.addListener) mqDark.addListener(onSystemTheme);
+  }
 
   function loadUI() {
     try {
@@ -5435,8 +5615,11 @@ h1, h2, h3, p, strong, small, li,
     const seg = function (key, val, label) {
       return '<button data-ui-set="' + key + '" data-val="' + val + '" class="' + (uiPrefs[key] === val ? 'on' : '') + '">' + label + '</button>';
     };
+    const themeNow = siuThemePref() === 'auto'
+      ? ('跟随系统（当前' + (siuSystemDark() ? '深色' : '浅色') + '）')
+      : (siuThemePref() === 'dark' ? '深色' : '浅色');
     openModal('设置', '' +
-      '<div class="siu-settings-row"><div class="sr-main"><strong>外观</strong><small>浅色与深色，跟随系统会自动切换</small></div>' +
+      '<div class="siu-settings-row"><div class="sr-main"><strong>外观</strong><small>主题：' + themeNow + '。跟随系统会随 Windows 深浅色自动切换</small></div>' +
       '<div class="siu-seg">' + seg('theme', 'light', '浅色') + seg('theme', 'dark', '深色') + seg('theme', 'auto', '跟随') + '</div></div>' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>界面密度</strong><small>紧凑会缩小对话行与任务行</small></div>' +
       '<div class="siu-seg">' + seg('density', 'cozy', '舒适') + seg('density', 'compact', '紧凑') + '</div></div>' +
@@ -5548,11 +5731,11 @@ h1, h2, h3, p, strong, small, li,
         }).then(function (r) { return r.json(); }).then(function (j) {
           if (msg) {
             msg.textContent = j.ok ? ('已连接 · ' + (j.model || body.model) + ' · ' + (j.latency_ms || 0) + 'ms') : ('失败：' + (j.error || '未知错误'));
-            msg.style.color = j.ok ? 'var(--accent)' : '#b4463c';
+            msg.style.color = j.ok ? 'var(--accent)' : 'var(--danger-text)';
           }
           // 后端要求重新填写（绑定不一致等）时按提示展示，不静默重试
           if (!j.ok && j.error) toast(j.error);
-        }).catch(function () { if (msg) { msg.textContent = '本地服务没在运行'; msg.style.color = '#b4463c'; } })
+        }).catch(function () { if (msg) { msg.textContent = '本地服务没在运行'; msg.style.color = 'var(--danger-text)'; } })
           .finally(function () { test.disabled = false; });
       });
       const btn = document.getElementById('siuKeySave');
@@ -5567,7 +5750,7 @@ h1, h2, h3, p, strong, small, li,
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
         }).then(function (r) { return r.json(); }).then(function (j) {
           if (j.ok) { closeModal(); toast('已连接 ' + (j.provider_label || j.provider || '') + ' · ' + (j.model || '')); }
-          else { toast(j.error || '保存失败'); const msg = document.getElementById('cfgTestMsg'); if (msg) { msg.textContent = j.error || '保存失败'; msg.style.color = '#b4463c'; } }
+          else { toast(j.error || '保存失败'); const msg = document.getElementById('cfgTestMsg'); if (msg) { msg.textContent = j.error || '保存失败'; msg.style.color = 'var(--danger-text)'; } }
         }).catch(function () { toast('本地服务没在运行，先打开 SIU 桌面版（托盘）'); })
           .finally(function () { btn.disabled = false; });
       });
@@ -5585,7 +5768,7 @@ h1, h2, h3, p, strong, small, li,
             const k = document.getElementById('cfgKey'); if (k) k.value = '';
             toast('已清除本机密钥与绑定');
             if (clear.parentNode) clear.parentNode.removeChild(clear);
-          } else { toast(j.error || '清除失败'); const msg = document.getElementById('cfgTestMsg'); if (msg) { msg.textContent = j.error || '清除失败'; msg.style.color = '#b4463c'; } }
+          } else { toast(j.error || '清除失败'); const msg = document.getElementById('cfgTestMsg'); if (msg) { msg.textContent = j.error || '清除失败'; msg.style.color = 'var(--danger-text)'; } }
         }).catch(function () { toast('本地服务没在运行，先打开 SIU 桌面版（托盘）'); })
           .finally(function () { clear.disabled = false; });
       });
@@ -6678,35 +6861,36 @@ h1, h2, h3, p, strong, small, li,
     if (gate) gate.remove();
     gate = document.createElement('div');
     gate.id = 'siuAuthGate';
-    gate.style.cssText = 'position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(24,23,20,.62);backdrop-filter:blur(10px);padding:18px;';
+    // 登录 / 注册页也走主题变量：浅色与改造前一致，深色下不会跳出一块白卡片
+    gate.style.cssText = 'position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:var(--overlay-strong);backdrop-filter:blur(10px);padding:18px;';
     const isRegister = authGateMode === 'register';
-    const stepBadge = 'display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:#e8d7cc;color:#8a3f2f;font-size:11px;font-weight:700;margin-right:7px';
-    const inputStyle = 'width:100%;box-sizing:border-box;border:1px solid #d9d5ca;background:#faf8f2;border-radius:10px;padding:10px 12px;font-size:13px;outline:none';
-    const labelStyle = 'display:block;font-size:11px;color:#8b877d;margin:0 0 5px';
-    const primaryBtnStyle = 'width:100%;border:0;border-radius:10px;background:#c96442;color:#fffaf4;padding:11px 14px;cursor:pointer;font-size:13px;font-weight:600';
+    const stepBadge = 'display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--badge-soft);color:var(--badge-fg);font-size:11px;font-weight:700;margin-right:7px';
+    const inputStyle = 'width:100%;box-sizing:border-box;border:1px solid var(--field-border);background:var(--field);border-radius:10px;padding:10px 12px;font-size:13px;outline:none;color:var(--text)';
+    const labelStyle = 'display:block;font-size:11px;color:var(--muted);margin:0 0 5px';
+    const primaryBtnStyle = 'width:100%;border:0;border-radius:10px;background:var(--accent-solid);color:#fffaf4;padding:11px 14px;cursor:pointer;font-size:13px;font-weight:600';
     gate.innerHTML =
-      '<div style="width:min(430px,94vw);background:#fffdf8;border:1px solid rgba(48,47,43,.12);border-radius:20px;padding:28px 26px 22px;box-shadow:0 24px 90px rgba(0,0,0,.28);color:#302f2b;font-family:Noto Sans SC,arial,sans-serif">' +
-        '<div style="display:flex;align-items:center;gap:11px;margin-bottom:7px"><span style="display:inline-flex;width:38px;height:38px;border-radius:11px;background:#c96442;color:#fffaf4;align-items:center;justify-content:center;font:600 22px Georgia,serif">U</span><strong style="font:600 22px Noto Serif SC,serif;letter-spacing:.02em">SIU</strong><span style="margin-left:auto;font-size:11px;color:#8b877d">本地账号</span></div>' +
-        '<p id="siuAuthIntro" style="margin:0 0 18px;font-size:12.5px;line-height:1.65;color:#625f57">' + (isRegister ? '两步注册：先验邀请码，再起账号名。密码可以留空，留空就是免密登录。' : '输入账号名。设过密码的账号要填密码，免密账号密码留空。') + '</p>' +
-        '<div style="display:flex;gap:3px;padding:3px;background:#f0eee6;border-radius:10px;margin-bottom:18px">' +
-          '<button id="siuAuthTabLogin" type="button" style="flex:1;border:0;border-radius:8px;padding:8px 10px;cursor:pointer;font-size:12.5px;' + (!isRegister ? 'background:#fffdf8;color:#302f2b;font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.06)' : 'background:transparent;color:#8b877d') + '">登录</button>' +
-          '<button id="siuAuthTabRegister" type="button" style="flex:1;border:0;border-radius:8px;padding:8px 10px;cursor:pointer;font-size:12.5px;' + (isRegister ? 'background:#fffdf8;color:#302f2b;font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.06)' : 'background:transparent;color:#8b877d') + '">用邀请码注册</button>' +
+      '<div style="width:min(430px,94vw);background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:28px 26px 22px;box-shadow:0 24px 90px rgba(0,0,0,.28);color:var(--text);font-family:Noto Sans SC,arial,sans-serif">' +
+        '<div style="display:flex;align-items:center;gap:11px;margin-bottom:7px"><span style="display:inline-flex;width:38px;height:38px;border-radius:11px;background:var(--accent);color:#fffaf4;align-items:center;justify-content:center;font:600 22px Georgia,serif">U</span><strong style="font:600 22px Noto Serif SC,serif;letter-spacing:.02em">SIU</strong><span style="margin-left:auto;font-size:11px;color:var(--muted)">本地账号</span></div>' +
+        '<p id="siuAuthIntro" style="margin:0 0 18px;font-size:12.5px;line-height:1.65;color:var(--text-soft)">' + (isRegister ? '两步注册：先验邀请码，再起账号名。密码可以留空，留空就是免密登录。' : '输入账号名。设过密码的账号要填密码，免密账号密码留空。') + '</p>' +
+        '<div style="display:flex;gap:3px;padding:3px;background:var(--sidebar);border-radius:10px;margin-bottom:18px">' +
+          '<button id="siuAuthTabLogin" type="button" style="flex:1;border:0;border-radius:8px;padding:8px 10px;cursor:pointer;font-size:12.5px;' + (!isRegister ? 'background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.06)' : 'background:transparent;color:var(--muted)') + '">登录</button>' +
+          '<button id="siuAuthTabRegister" type="button" style="flex:1;border:0;border-radius:8px;padding:8px 10px;cursor:pointer;font-size:12.5px;' + (isRegister ? 'background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.06)' : 'background:transparent;color:var(--muted)') + '">用邀请码注册</button>' +
         '</div>' +
         '<div id="siuAuthRegisterStep1" style="display:' + (isRegister ? 'block' : 'none') + '">' +
-          '<div style="font-size:12px;color:#302f2b;margin:0 0 12px"><span style="' + stepBadge + '">1</span><strong>输入邀请码</strong><span style="color:#8b877d;font-size:11px;margin-left:6px">先验证是否有空位</span></div>' +
+          '<div style="font-size:12px;color:var(--text);margin:0 0 12px"><span style="' + stepBadge + '">1</span><strong>输入邀请码</strong><span style="color:var(--muted);font-size:11px;margin-left:6px">先验证是否有空位</span></div>' +
           '<label style="' + labelStyle + '">邀请码</label>' +
           '<input id="siuAuthInvite" type="text" autocomplete="off" spellcheck="false" placeholder="SIU-XXXX-XXXX" style="' + inputStyle + ';text-transform:uppercase">' +
           '<button id="siuAuthNext" type="button" style="' + primaryBtnStyle + ';margin-top:14px">下一步</button>' +
         '</div>' +
         '<div id="siuAuthRegisterStep2" style="display:none">' +
-          '<div style="font-size:12px;color:#302f2b;margin:0 0 12px"><span style="' + stepBadge + '">2</span><strong>起个账号名</strong><span style="color:#8b877d;font-size:11px;margin-left:6px">名字和密码随你定</span></div>' +
+          '<div style="font-size:12px;color:var(--text);margin:0 0 12px"><span style="' + stepBadge + '">2</span><strong>起个账号名</strong><span style="color:var(--muted);font-size:11px;margin-left:6px">名字和密码随你定</span></div>' +
           '<label style="' + labelStyle + '">账号名</label>' +
           '<input id="siuAuthName" type="text" autocomplete="username" maxlength="32" placeholder="随便起，比如 博元 / siu" style="' + inputStyle + ';margin-bottom:12px">' +
           '<label style="' + labelStyle + '">密码（可以留空）</label>' +
           '<input id="siuAuthPassword" type="password" autocomplete="new-password" placeholder="留空就是免密登录" style="' + inputStyle + '">' +
-          '<p style="font-size:10.5px;color:#8b877d;line-height:1.55;margin:7px 0 0">免密账号只靠账号名进入，知道名字的人都能登；主账号建议设一个密码。</p>' +
+          '<p style="font-size:10.5px;color:var(--muted);line-height:1.55;margin:7px 0 0">免密账号只靠账号名进入，知道名字的人都能登；主账号建议设一个密码。</p>' +
           '<button id="siuAuthRegisterSubmit" type="button" style="' + primaryBtnStyle + ';margin-top:14px">创建本地账号</button>' +
-          '<button id="siuAuthBack" type="button" style="width:100%;border:0;background:transparent;color:#8b877d;padding:9px 4px 0;cursor:pointer;font-size:11.5px">← 上一步改邀请码</button>' +
+          '<button id="siuAuthBack" type="button" style="width:100%;border:0;background:transparent;color:var(--muted);padding:9px 4px 0;cursor:pointer;font-size:11.5px">← 上一步改邀请码</button>' +
         '</div>' +
         '<div id="siuAuthLoginFields" style="display:' + (!isRegister ? 'block' : 'none') + '">' +
           '<label style="' + labelStyle + '">账号名</label>' +
@@ -6715,8 +6899,8 @@ h1, h2, h3, p, strong, small, li,
           '<input id="siuAuthLoginPassword" type="password" autocomplete="current-password" placeholder="免密账号直接留空" style="' + inputStyle + '">' +
           '<button id="siuAuthLoginSubmit" type="button" style="' + primaryBtnStyle + ';margin-top:14px">登录</button>' +
         '</div>' +
-        '<p id="siuAuthMsg" style="min-height:18px;font-size:11.5px;color:#b4463c;margin:11px 0 4px"></p>' +
-        '<p style="font-size:10.5px;color:#8b877d;line-height:1.6;margin:0">账号名可以随便起；密码只以加盐哈希保存在本机，不发送给模型。邀请码一次性使用。</p>' +
+        '<p id="siuAuthMsg" style="min-height:18px;font-size:11.5px;color:var(--danger-text);margin:11px 0 4px"></p>' +
+        '<p style="font-size:10.5px;color:var(--muted);line-height:1.6;margin:0">账号名可以随便起；密码只以加盐哈希保存在本机，不发送给模型。邀请码一次性使用。</p>' +
       '</div>';
     document.body.appendChild(gate);
     const loginTab = document.getElementById('siuAuthTabLogin');
@@ -6735,7 +6919,7 @@ h1, h2, h3, p, strong, small, li,
     const msg = document.getElementById('siuAuthMsg');
     const showMsg = function (text, good) {
       if (!msg) return;
-      msg.style.color = good ? '#4f7d52' : '#b4463c';
+      msg.style.color = good ? 'var(--success)' : 'var(--danger-text)';
       msg.textContent = text || '';
     };
     const readJson = function (r) {
@@ -7081,11 +7265,11 @@ h1, h2, h3, p, strong, small, li,
     }).then(function (r) { return r.json(); }).then(function (j) {
       obData.tested = j.ok ? ('已连接 · ' + (j.model || obData.model) + ' · ' + (j.latency_ms || 0) + 'ms') : ('失败：' + (j.error || '未知错误'));
       msg.textContent = obData.tested;
-      msg.style.color = j.ok ? 'var(--accent)' : '#b4463c';
+      msg.style.color = j.ok ? 'var(--accent)' : 'var(--danger-text)';
     }).catch(function () {
       obData.tested = '本地服务没在运行，先打开 SIU 桌面版（托盘）';
       msg.textContent = obData.tested;
-      msg.style.color = '#b4463c';
+      msg.style.color = 'var(--danger-text)';
     }).finally(function () { if (btn) btn.disabled = false; });
   }
 
@@ -7520,7 +7704,7 @@ h1, h2, h3, p, strong, small, li,
     const recent = document.getElementById('orgRecent');
     if (recent) {
       if (last.error) {
-        recent.innerHTML = '<p style="font-size:12px;color:#b4463c;margin:6px 0">' + escapeHtml(last.error) + '</p>';
+        recent.innerHTML = '<p style="font-size:12px;color:var(--danger-text);margin:6px 0">' + escapeHtml(last.error) + '</p>';
       } else if (!(last.items || []).length) {
         recent.innerHTML = '<p style="font-size:12px;color:var(--muted);margin:6px 0">' + (st.enabled ? '收件箱里暂时没有本学期的新文件。' : '还没有开启。点「整理设置」指定收件箱和课程根目录。') + '</p>';
       } else {
@@ -7592,7 +7776,7 @@ h1, h2, h3, p, strong, small, li,
   }
 
   function actionWarnHtml(src) {
-    return '<p class="org-action-warn" data-action-warn="' + src + '" style="display:none;font-size:11px;color:#b4463c;margin:2px 0 0">' +
+    return '<p class="org-action-warn" data-action-warn="' + src + '" style="display:none;font-size:11px;color:var(--danger-text);margin:2px 0 0">' +
       '移动会从微信/企业微信的接收目录删掉原文件，聊天里将无法再下载</p>';
   }
 
@@ -7736,7 +7920,7 @@ h1, h2, h3, p, strong, small, li,
   function orgPreview() {
     fetch(ENDPOINT + '/fs/plan').then(function (r) { return r.json(); }).then(function (p) {
       if (!p.ok) {
-        openModal('预览下一批', '<p style="font-size:12px;color:#b4463c;margin:0 0 8px">' + escapeHtml(p.error || '还不能整理') + '</p><button class="soft-button" data-action="edit-rules">去设置</button>', false);
+        openModal('预览下一批', '<p style="font-size:12px;color:var(--danger-text);margin:0 0 8px">' + escapeHtml(p.error || '还不能整理') + '</p><button class="soft-button" data-action="edit-rules">去设置</button>', false);
         return;
       }
       const items = p.items || [];
@@ -7785,7 +7969,7 @@ h1, h2, h3, p, strong, small, li,
     const apply = document.getElementById('orgDedupeApply');
     if (res) res.innerHTML = '<p style="font-size:12px;color:var(--muted);margin:6px 0">正在只读扫描…</p>';
     fetch(ENDPOINT + '/fs/dedupe/scan').then(function (r) { return r.json(); }).then(function (j) {
-      if (!j.ok) { if (res) res.innerHTML = '<p style="font-size:12px;color:#b4463c;margin:6px 0">' + escapeHtml(j.error || '扫描失败') + '</p>'; return; }
+      if (!j.ok) { if (res) res.innerHTML = '<p style="font-size:12px;color:var(--danger-text);margin:6px 0">' + escapeHtml(j.error || '扫描失败') + '</p>'; return; }
       dedupeScanCache = j;
       renderDedupeScan(j);
     }).catch(function () {
@@ -8353,6 +8537,25 @@ h1, h2, h3, p, strong, small, li,
       text.split(/\n{2,}/).forEach(function (b) {
         const lines = b.split('\n').filter(function (l) { return l.trim() !== ''; });
         if (!lines.length) return;
+        // GFM 管道表格：首行像 | a | b |、第二行像 | --- | :--: | 才认，否则仍按普通段落处理
+        if (lines.length >= 2 && /^\s*\|.*\|\s*$/.test(lines[0]) && /^\s*\|?[\s:|-]*-[\s:|-]*\|?[\s:|-]*$/.test(lines[1])) {
+          const cells = function (line) {
+            return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (c) { return inline(c.trim()); });
+          };
+          const aligns = lines[1].trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (c) {
+            const s = c.trim();
+            if (/^:.*:$/.test(s)) return 'center';
+            if (/^:/.test(s)) return 'left';
+            return /:$/.test(s) ? 'right' : '';
+          });
+          const attr = function (i) { return aligns[i] ? ' style="text-align:' + aligns[i] + '"' : ''; };
+          let tbl = '<table><thead><tr>' + cells(lines[0]).map(function (h, i) { return '<th' + attr(i) + '>' + h + '</th>'; }).join('') + '</tr></thead><tbody>';
+          lines.slice(2).forEach(function (row) {
+            tbl += '<tr>' + cells(row).map(function (c, i) { return '<td' + attr(i) + '>' + c + '</td>'; }).join('') + '</tr>';
+          });
+          out += tbl + '</tbody></table>';
+          return;
+        }
         if (lines.every(function (l) { return /^\s*([-*]|\d+\.)\s+/.test(l); })) {
           const ordered = /^\s*\d+\./.test(lines[0]);
           const items = lines.map(function (l) {
@@ -8742,14 +8945,14 @@ h1, h2, h3, p, strong, small, li,
       '.siu-live-md li{margin:3px 0}',
       '.siu-code{background:var(--surface-soft);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12px;overflow-x:auto;white-space:pre;font-family:ui-monospace,Consolas,monospace}',
       '.siu-inline-code{background:var(--surface-soft);border:1px solid var(--border);border-radius:4px;padding:0 4px;font-size:.92em;font-family:ui-monospace,Consolas,monospace}',
-      '.siu-ddl-hot{border-left:3px solid var(--amber)!important;background:rgba(192,86,63,.06)}',
+      '.siu-ddl-hot{border-left:3px solid var(--amber)!important;background:var(--accent-veil)}',
       '.siu-ddl-hot .task-due{color:var(--amber);font-weight:600}',
-      '.siu-ddl-red{border-left:3px solid #b4372f!important;background:rgba(180,55,47,.07)}',
-      '.siu-ddl-red .task-due{color:#b4372f;font-weight:600}',
-      '.siu-ddl-orange{border-left:3px solid var(--amber)!important;background:rgba(192,86,63,.05)}',
+      '.siu-ddl-red{border-left:3px solid var(--danger)!important;background:var(--danger-soft)}',
+      '.siu-ddl-red .task-due{color:var(--danger);font-weight:600}',
+      '.siu-ddl-orange{border-left:3px solid var(--amber)!important;background:var(--accent-veil-soft)}',
       '.siu-due-orange{color:var(--amber);font-weight:600}',
-      '.siu-ddl-overdue{border-left:3px solid #7f241d!important;background:rgba(127,36,29,.08)}',
-      '.siu-ddl-overdue .task-due{color:#7f241d;font-weight:600}',
+      '.siu-ddl-overdue{border-left:3px solid var(--danger-strong)!important;background:var(--danger-faint)}',
+      '.siu-ddl-overdue .task-due{color:var(--danger-strong);font-weight:600}',
       '.thread-item{padding-top:6px!important;padding-bottom:6px!important;position:relative}',
       '.thread-item .thread-meta{display:block!important;opacity:.7}',
       '.thread-item .thread-text{padding-right:16px}',
@@ -8814,7 +9017,7 @@ h1, h2, h3, p, strong, small, li,
       '.siu-push-card .pc-tags span{font-size:10px;color:var(--text-soft);background:var(--surface-soft);border-radius:5px;padding:1px 6px}',
       '.siu-switch{width:32px;height:18px;border-radius:999px;border:0;background:color-mix(in srgb,var(--text) 14%,var(--surface));position:relative;cursor:pointer;padding:0}',
       '.siu-switch.on{background:var(--accent)}',
-      '.siu-switch i{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:.15s}',
+      '.siu-switch i{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--knob);box-shadow:0 1px 2px rgba(0,0,0,.18);transition:.15s}',
       '.siu-switch.on i{left:16px}',
       '.siu-settings-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 0;border-bottom:1px solid var(--border)}',
       '.siu-settings-row .sr-main strong{display:block;font-size:12.5px;font-weight:500}',
@@ -8824,9 +9027,9 @@ h1, h2, h3, p, strong, small, li,
       '.siu-seg button.on{background:var(--surface-hover);color:var(--text)}',
       '.siu-src-open{font-size:10px;color:var(--accent);text-decoration:none;margin-left:6px}',
       '.siu-habit-tags{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 2px}',
-      '.siu-ddl-orange{border-left:2px solid var(--amber)!important;background:rgba(192,86,63,.035)}',
-      '.siu-ddl-red{border-left:2px solid #b4372f!important;background:rgba(180,55,47,.05)}',
-      '.siu-ddl-overdue{border-left:2px solid #8a6a63!important;background:transparent;opacity:.55}',
+      '.siu-ddl-orange{border-left:2px solid var(--amber)!important;background:var(--accent-veil-faint)}',
+      '.siu-ddl-red{border-left:2px solid var(--danger)!important;background:var(--danger-faint)}',
+      '.siu-ddl-overdue{border-left:2px solid var(--danger-edge)!important;background:transparent;opacity:.55}',
       '.siu-habit-tags span{font-size:10.5px;padding:2px 8px;border-radius:999px;background:var(--surface-soft);border:1px solid var(--border);color:var(--text-soft)}',
       '.siu-ob-q{font-size:13.5px;font-weight:500;margin:0 0 10px}',
       '.siu-ob-input{width:100%;font-size:14px;padding:9px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);outline:none}',
@@ -8848,15 +9051,15 @@ h1, h2, h3, p, strong, small, li,
       '.siu-item-card .ic-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
       '.siu-badge{font-size:10px;border-radius:5px;padding:1px 7px;background:var(--surface-soft);color:var(--text-soft)}',
       '.siu-badge.type{background:var(--accent-faint);color:var(--accent)}',
-      '.siu-badge.conf{background:#eef3ea;color:#4a7a3a}',
-      '.siu-badge.prio-h{background:#fbeaea;color:#b4372f}',
-      '.siu-badge.prio-m{background:#fdf3e6;color:#9a6a2a}',
+      '.siu-badge.conf{background:var(--success-soft);color:var(--success)}',
+      '.siu-badge.prio-h{background:var(--danger-soft);color:var(--danger)}',
+      '.siu-badge.prio-m{background:var(--warn-soft);color:var(--warn-fg)}',
       '.siu-badge.prio-l{background:var(--surface-soft);color:var(--muted)}',
       '.siu-importance{height:5px;border-radius:999px;background:var(--surface-soft);overflow:hidden;margin:7px 0}',
       '.siu-importance i{display:block;height:100%;background:var(--accent)}',
       '.siu-item-meta{display:flex;flex-wrap:wrap;gap:10px;font-size:10.5px;color:var(--muted);margin-top:6px}',
       '.siu-item-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}',
-      '.siu-errbar{display:flex;align-items:center;gap:10px;border:1px solid #b4372f;background:rgba(180,55,47,.06);border-radius:10px;padding:9px 12px;margin:10px 0;font-size:12px;color:#7f241d}',
+      '.siu-errbar{display:flex;align-items:center;gap:10px;border:1px solid var(--danger);background:var(--danger-soft);border-radius:10px;padding:9px 12px;margin:10px 0;font-size:12px;color:var(--danger-strong)}',
       '.siu-errbar button{margin-left:auto;flex:0 0 auto}',
       '.siu-empty{padding:26px 12px;text-align:center;color:var(--muted);font-size:12.5px}',
       '.siu-section{margin:18px 0}',
