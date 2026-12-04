@@ -582,14 +582,16 @@ class ProactiveEngine:
                 (self.user_id, since, int(limit))).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
-    def claim_answer(self, qid):
-        """并发回答的抢占：pending -> answering，只有抢到的请求能继续写库。"""
+    def claim_answer(self, qid, *, expected_status="pending"):
+        """Atomic claim for answering or confirmation."""
+        if expected_status not in ("pending", "pending_confirm"):
+            raise ValueError("invalid claim status")
         with self._lock:
             conn = self._connect()
             cur = conn.execute(
                 "UPDATE proactive_questions SET status = 'answering'"
-                " WHERE qid = ? AND user_id = ? AND status = 'pending'",
-                (qid, self.user_id))
+                " WHERE qid = ? AND user_id = ? AND status = ?",
+                (qid, self.user_id, expected_status))
             conn.commit()
             return cur.rowcount > 0
 
@@ -602,14 +604,15 @@ class ProactiveEngine:
                 (status, qid, self.user_id))
             conn.commit()
 
-    def set_extraction(self, qid, extraction, *, status="pending_confirm"):
+    def set_extraction(self, qid, extraction, *, status="pending_confirm", answer=None):
         with self._lock:
             conn = self._connect()
             cur = conn.execute(
-                "UPDATE proactive_questions SET extraction = ?, status = ?, answered_at = ?"
+                "UPDATE proactive_questions SET extraction = ?, status = ?, answered_at = ?,"
+                " answer = COALESCE(?, answer)"
                 " WHERE qid = ? AND user_id = ? AND status IN ('pending', 'pending_confirm', 'answering')",
                 (json.dumps(extraction or {}, ensure_ascii=False), status,
-                 _now_iso(), qid, self.user_id))
+                 _now_iso(), answer, qid, self.user_id))
             conn.commit()
             return cur.rowcount > 0
 

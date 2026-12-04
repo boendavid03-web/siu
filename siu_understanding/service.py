@@ -55,7 +55,7 @@ def _today(now=None):
 
 class UnderstandingService:
     def __init__(self, db_path, user_id, *, engine, user_model, memory_store,
-                 llm=None, now=None):
+                 llm=None, now=None, llm_accepts_budget=False):
         if not user_id or not str(user_id).strip():
             raise ValueError("user_id 必填，不能为空")
         self.db_path = str(db_path)
@@ -64,6 +64,7 @@ class UnderstandingService:
         self.um = user_model
         self.mem = memory_store
         self.llm = llm
+        self.llm_accepts_budget = bool(llm_accepts_budget)
         self._lock = threading.RLock()
         self._conn = None
         self.gaps = GapStore(self.db_path, self.user_id)
@@ -224,37 +225,46 @@ class UnderstandingService:
                 "remaining": max(0, limit - used),
                 "tokens": int(row["t"] if row else 0)}
 
-    def _record_call(self, purpose, tokens, ok=True, now=None):
-        if self.settings()["daily_llm_calls"] <= 0:
-            return
+    def _llm_call(self, purpose, prompt, *, now=None):
+        """Reserve a daily call before network I/O; failures also consume quota."""
+        now = now or datetime.now()
+        day = _today(now)
+        call_id = _uid("c")
         with self._lock:
             conn = self._connect()
-            conn.execute(
-                "INSERT INTO understanding_llm_calls"
-                " (call_id, user_id, day, purpose, tokens, ok, created_at)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (_uid("c"), self.user_id, _today(now), purpose, int(tokens),
-                 1 if ok else 0, _now_iso(now)))
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                settings = self.settings()
+                limit = settings["daily_llm_calls"]
+                max_tokens = settings["llm_token_budget"]
+                used = conn.execute(
+                    "SELECT COUNT(*) FROM understanding_llm_calls"
+                    " WHERE user_id = ? AND day = ?", (self.user_id, day)
+                ).fetchone()[0]
+                if used >= limit or max_tokens <= 0 or settings["mode"] == "rules":
+                    raise RuntimeError("llm_budget_exhausted")
+                # Estimate only; the provider's actual usage may differ.
+                tokens = (len(prompt) + 2) // 3 + max_tokens
+                conn.execute(
+                    "INSERT INTO understanding_llm_calls"
+                    " (call_id,user_id,day,purpose,tokens,ok,created_at)"
+                    " VALUES (?,?,?,?,?,?,?)",
+                    (call_id, self.user_id, day, purpose, tokens, 0, _now_iso(now)))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        # Do not hold the SQLite write transaction during network I/O.
+        if self.llm_accepts_budget:
+            result = self.llm(prompt, max_tokens=max_tokens)
+        else:
+            result = self.llm(prompt)
+        with self._lock:
+            conn = self._connect()
+            conn.execute("UPDATE understanding_llm_calls SET ok=1 WHERE call_id=? AND user_id=?",
+                         (call_id, self.user_id))
             conn.commit()
-
-    def _llm_call(self, purpose, prompt, max_tokens=700):
-        """带预算与计数的模型调用；预算耗尽直接抛错，由调用方降级。"""
-        b = self.budget()
-        if b["remaining"] <= 0:
-            raise RuntimeError("llm_budget_exhausted")
-        t0 = time.time()
-        try:
-            text = self.llm(prompt)
-            ok = True
-        except Exception:
-            ok = False
-            raise
-        finally:
-            used = int(len(prompt) / 3) + int(max_tokens / 2)
-            self._record_call(purpose, used, ok=ok)
-        if time.time() - t0 > 30:
-            pass
-        return text
+        return result
 
     # ------------------------------------------------------------------
     # 来源权限
@@ -463,7 +473,9 @@ class UnderstandingService:
         # 默认不限定主题枚举：模型可以提出具体实体主题，但是否允许投递仍由
         # ProactiveEngine 的 allow/block/mute + 反馈冷却统一裁决。
         topics = None
-        questions, meta = self.generator.generate(
+        generator = QuestionGenerator(
+            lambda prompt: self._llm_call("question_generation", prompt, now=now))
+        questions, meta = generator.generate(
             open_gaps, entries, allowed_evidence_ids=allowed_ids,
             allowed_topics=topics, existing_questions=existing, goal=goal,
             max_questions=settings["max_questions_per_run"],
@@ -471,10 +483,7 @@ class UnderstandingService:
         if meta.get("llm_called"):
             stats["llm_called"] = True
             stats["llm_error"] = meta.get("error") or ""
-            # 记一次真实调用（失败也计数，防止失败重试打爆预算）
-            prompt_len = 1200
-            self._record_call("question_generation", int(prompt_len / 3) + 300,
-                              ok=bool(meta.get("mode") == "llm"), now=now)
+            # Budget is reserved atomically before the provider is called.
         stats["mode"] = meta.get("mode", "rules")
         stats["rejected"] = meta.get("rejected") or []
         stats["generated"] = len(questions)
@@ -634,9 +643,9 @@ class UnderstandingService:
                     "already_answered": bool(fresh and fresh["status"] == "answered"),
                     "status": (fresh or {}).get("status") or "conflict"}
         text = "" if text is None else str(text).strip()[:2000]
-        do_save = settings["auto_save"] if auto_save is None else bool(auto_save)
+        do_save = settings["auto_save"] and (auto_save is None or bool(auto_save))
         try:
-            if not do_save:
+            if not do_save or policy is None or not getattr(policy, "allow_memory", True):
                 self.engine.mark_answered(qid, text, status="answered")
                 return {"saved_memory_ids": [], "profile_updates": [],
                         "already_answered": False, "status": "answered",
@@ -652,7 +661,9 @@ class UnderstandingService:
                 allowed = [x for x in allowed
                            if x in self._memory_rows([x], policy)]
             eu = q.get("expected_update") or {}
-            extraction = self.extractor.extract(
+            extractor = AnswerExtractor(
+                lambda prompt: self._llm_call("answer_extraction", prompt, now=now))
+            extraction = extractor.extract(
                 q.get("question") or "", text,
                 allowed_evidence_ids=allowed,
                 dimension=eu.get("dimension"), key=eu.get("key"),
@@ -660,15 +671,10 @@ class UnderstandingService:
                          and policy is not None and getattr(policy, "allow_memory", True)
                          and self.budget(now)["remaining"] > 0),
                 max_items=3)
-            if extraction.get("_meta", {}).get("llm_called"):
-                self._record_call("answer_extraction",
-                                  int(len(text) / 3) + 400,
-                                  ok=bool(extraction.get("_meta", {}).get("mode") == "llm"),
-                                  now=now)
             extraction.pop("_meta", None)
 
             if settings["require_confirm"]:
-                self.engine.set_extraction(qid, extraction, status="pending_confirm")
+                self.engine.set_extraction(qid, extraction, status="pending_confirm", answer=text)
                 return {"saved_memory_ids": [], "profile_updates": [],
                         "already_answered": False, "status": "pending_confirm",
                         "extraction": extraction, "requires_confirm": True}
@@ -727,18 +733,30 @@ class UnderstandingService:
         self._active_policy = policy
         if accept is not False and q["evidence_ids"] and not self.validate_candidate(q)[0]:
             return {"ok": False, "reason": "provenance_blocked", "status": q["status"]}
-        if accept is False:
-            self.engine.mark_answered(qid, q.get("answer") or "", status="answered")
-            return {"ok": True, "discarded": True}
+        if accept is not True and accept is not False:
+            return {"ok": False, "reason": "explicit_confirmation_required"}
+        if accept is True and (not self.settings()["auto_save"] or policy is None
+                               or not getattr(policy, "allow_memory", True)):
+            return {"ok": False, "reason": "saving_disabled"}
+        if not self.engine.claim_answer(qid, expected_status="pending_confirm"):
+            return {"ok": False, "reason": "confirmation_in_progress"}
         try:
-            ex = json.loads(q.get("extraction") or "{}")
-        except (ValueError, TypeError):
-            ex = {}
-        saved, updates, skipped = self._persist_extraction(q, ex, policy, now)
-        self.engine.mark_answered(qid, q.get("answer") or "", extraction=ex,
-                                  status="answered")
-        return {"ok": True, "saved_memory_ids": saved, "profile_updates": updates,
-                "skipped": skipped}
+            if accept is False:
+                self.engine.mark_answered(qid, q.get("answer") or "",
+                                          extraction={}, status="answered")
+                return {"ok": True, "discarded": True}
+            try:
+                ex = json.loads(q.get("extraction") or "{}")
+            except (ValueError, TypeError):
+                ex = {}
+            saved, updates, skipped = self._persist_extraction(q, ex, policy, now)
+            self.engine.mark_answered(qid, q.get("answer") or "", extraction=ex,
+                                      status="answered")
+            return {"ok": True, "saved_memory_ids": saved, "profile_updates": updates,
+                    "skipped": skipped}
+        except Exception:
+            self.engine.release_answer(qid, status="pending_confirm")
+            raise
 
     # ------------------------------------------------------------------
     # 反馈 / 状态

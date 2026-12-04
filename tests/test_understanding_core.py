@@ -103,6 +103,47 @@ class TestGapAndGeneration(unittest.TestCase):
         self.assertEqual(result["persisted"], 0)
         self.assertEqual(calls, [])
 
+    def test_review_atomic_budget_across_services(self):
+        _, db, mem, um, pe, pol = make()
+        calls = []
+        def llm(prompt, *, max_tokens):
+            calls.append(max_tokens)
+            time.sleep(0.05)
+            return "{}"
+        a = UnderstandingService(db, "u1", engine=pe, user_model=um,
+                                 memory_store=mem, llm=llm, llm_accepts_budget=True)
+        b = UnderstandingService(db, "u1", engine=pe, user_model=um,
+                                 memory_store=mem, llm=llm, llm_accepts_budget=True)
+        a.update_settings({"daily_llm_calls": 1, "llm_token_budget": 123})
+        outcomes = []
+        def worker(svc):
+            try:
+                svc._llm_call("test", "synthetic")
+                outcomes.append("ok")
+            except RuntimeError:
+                outcomes.append("blocked")
+        threads = [threading.Thread(target=worker, args=(svc,)) for svc in (a, b)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertCountEqual(outcomes, ["ok", "blocked"])
+        self.assertEqual(calls, [123])
+        self.assertEqual(a.budget()["used"], 1)
+
+    def test_review_failed_call_consumes_budget(self):
+        _, db, mem, um, pe, pol = make()
+        def llm(prompt):
+            raise TimeoutError("synthetic timeout")
+        svc = UnderstandingService(db, "u1", engine=pe, user_model=um,
+                                   memory_store=mem, llm=llm)
+        svc.update_settings({"daily_llm_calls": 1})
+        with self.assertRaises(TimeoutError):
+            svc._llm_call("test", "synthetic")
+        with self.assertRaises(RuntimeError):
+            svc._llm_call("test", "synthetic")
+        self.assertEqual(svc.budget()["used"], 1)
+
     def test_t02_fabricated_evidence_rejected(self):
         raw = q_payload("你之前说过要去 MIT 读博，是这样吗？", "goal_long",
                         "missing", ["m_fabricated"], dim="goal_long", key="school")
@@ -303,6 +344,28 @@ class TestAnswerExtraction(unittest.TestCase):
         svc.answer(q["id"], "合成回答：正在探索", pol)
         self.assertTrue(prompts)
         self.assertIn(q["evidence_ids"][0], prompts[0])
+
+    def test_review_server_auto_save_cannot_be_overridden(self):
+        _, db, mem, um, pe, pol, svc, q = self._svc_with_question()
+        svc.update_settings({"auto_save": False})
+        before = len(mem.list()["items"])
+        result = svc.answer(q["id"], "合成回答", pol, auto_save=True)
+        self.assertFalse(result["saved"])
+        self.assertEqual(len(mem.list()["items"]), before)
+
+    def test_review_confirmation_claim_and_answer_history(self):
+        _, db, mem, um, pe, pol, svc, q = self._svc_with_question()
+        svc.update_settings({"require_confirm": True})
+        answer = "合成回答：目前正在探索"
+        result = svc.answer(q["id"], answer, pol)
+        self.assertEqual(result["status"], "pending_confirm")
+        self.assertEqual(pe.get_question(q["id"])["answer"], answer)
+        self.assertFalse(svc.confirm(q["id"], pol, accept=None)["ok"])
+        self.assertTrue(pe.claim_answer(q["id"], expected_status="pending_confirm"))
+        self.assertFalse(svc.confirm(q["id"], pol, accept=True)["ok"])
+        pe.release_answer(q["id"], status="pending_confirm")
+        self.assertTrue(svc.confirm(q["id"], pol, accept=False)["discarded"])
+        self.assertEqual(json.loads(pe.get_question(q["id"])["extraction"]), {})
 
     def test_t05_confirmed_fact_not_overwritten_by_inferred(self):
         _, db, mem, um, pe, pol, svc, q = self._svc_with_question()
