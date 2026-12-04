@@ -75,6 +75,34 @@ class TestGapAndGeneration(unittest.TestCase):
         self.assertIn("世界模型论文一", seen["prompt"])
         self.assertNotIn("u2", seen["prompt"])
 
+    def test_review_disabled_gap_text_never_sent(self):
+        _, db, mem, um, pe, pol = make()
+        for i in range(3):
+            mem.add("semantic", "合成允许主题 %d" % i, entities=["公开主题"])
+            hidden = mem.add("semantic", "合成禁用标识 Z9X8 %d" % i,
+                             entities=["Z9X8"])
+            mem.set_usage(hidden["memory_id"], False)
+        prompts = []
+        svc = UnderstandingService(db, "u1", engine=pe, user_model=um,
+                                   memory_store=mem, llm=lambda p: prompts.append(p) or "{}")
+        svc.analyze(pol, force=True)
+        self.assertTrue(prompts)
+        self.assertNotIn("Z9X8", "\n".join(prompts))
+        self.assertIn("公开主题", "\n".join(prompts))
+
+    def test_review_memory_pause_skips_analysis(self):
+        _, db, mem, um, pe, pol = make()
+        for i in range(3):
+            mem.add("semantic", "合成记录 %d" % i, entities=["合成主题"])
+        calls = []
+        svc = UnderstandingService(db, "u1", engine=pe, user_model=um,
+                                   memory_store=mem, llm=lambda p: calls.append(p) or "{}")
+        pol.allow_memory = False
+        result = svc.analyze(pol, force=True)
+        self.assertFalse(result["llm_called"])
+        self.assertEqual(result["persisted"], 0)
+        self.assertEqual(calls, [])
+
     def test_t02_fabricated_evidence_rejected(self):
         raw = q_payload("你之前说过要去 MIT 读博，是这样吗？", "goal_long",
                         "missing", ["m_fabricated"], dim="goal_long", key="school")
@@ -246,6 +274,35 @@ class TestAnswerExtraction(unittest.TestCase):
         self.assertTrue(entries)
         self.assertFalse(entries[0]["confirmed"])
         self.assertNotIn("已经确定为", entries[0]["value"])
+
+    def test_review_answer_budget_zero_skips_model(self):
+        calls = []
+        _, db, mem, um, pe, pol, svc, q = self._svc_with_question(
+            llm=lambda p: calls.append(p) or "{}")
+        svc.update_settings({"daily_llm_calls": 0})
+        result = svc.answer(q["id"], "合成回答：目前仍在探索", pol)
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(calls, [])
+
+    def test_review_answer_rechecks_disabled_evidence(self):
+        calls = []
+        _, db, mem, um, pe, pol, svc, q = self._svc_with_question(
+            llm=lambda p: calls.append(p) or "{}")
+        for mid in q["evidence_ids"]:
+            mem.set_usage(mid, False)
+        before = len(mem.list()["items"])
+        result = svc.answer(q["id"], "合成回答：确认方向", pol)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(calls, [])
+        self.assertEqual(len(mem.list()["items"]), before)
+
+    def test_review_answer_preserves_full_evidence_id(self):
+        prompts = []
+        _, db, mem, um, pe, pol, svc, q = self._svc_with_question(
+            llm=lambda p: prompts.append(p) or "{}")
+        svc.answer(q["id"], "合成回答：正在探索", pol)
+        self.assertTrue(prompts)
+        self.assertIn(q["evidence_ids"][0], prompts[0])
 
     def test_t05_confirmed_fact_not_overwritten_by_inferred(self):
         _, db, mem, um, pe, pol, svc, q = self._svc_with_question()

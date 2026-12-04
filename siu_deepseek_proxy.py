@@ -3613,9 +3613,11 @@ def _request_provenance(user_id: str):
     local_model = siu_privacy.endpoint_is_local(CONFIG["base_url"]) if siu_privacy else True
     pol = _privacy_effective(user_id, local=local_model)
     try:
-        return siu_context.ProvenancePolicy(
-            _memory_store(user_id), allowed_types=pol["memory_types"],
+        policy = siu_context.ProvenancePolicy(
+            _memory_store(user_id), allowed_types=pol["memory_types"] if pol["allow_memory"] else [],
             privacy=_ContextPrivacy(pol["sensitivity"]), local_model=local_model)
+        policy.allow_memory = bool(pol["allow_memory"])
+        return policy
     except Exception:  # noqa: BLE001 构造失败 → 调用方 fail-closed
         return None
 

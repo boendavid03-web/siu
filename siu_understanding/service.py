@@ -340,7 +340,9 @@ class UnderstandingService:
     def validate_candidate(self, cand):
         """投递前复核：所有证据必须仍可用；已否认/已抑制的维度不得再问。"""
         policy = getattr(self, "_active_policy", None)
-        if policy is None:
+        if policy is None or not getattr(policy, "allow_memory", True):
+            if cand.get("evidence_ids") or cand.get("generated_by") in ("llm", "follow_up"):
+                return False, "provenance_unavailable"
             return True, "ok"
         try:
             ev = [str(x) for x in (cand.get("evidence_ids") or [])]
@@ -371,8 +373,10 @@ class UnderstandingService:
     # ------------------------------------------------------------------
     # 缺口
     # ------------------------------------------------------------------
-    def refresh_gaps(self, now=None):
-        found = self.detector.detect(now)
+    def refresh_gaps(self, now=None, *, policy=None):
+        detector = (self.detector if policy is None else
+                    GapDetector(self.um, self.mem, self.user_id, policy=policy))
+        found = detector.detect(now)
         persisted = []
         for g in found:
             try:
@@ -424,10 +428,14 @@ class UnderstandingService:
             now = now.replace(tzinfo=None)
         self._active_policy = policy
         settings = self.settings()
-        open_gaps = self.refresh_gaps(now)
-        stats = {"gaps": len(open_gaps), "generated": 0, "persisted": 0,
+        stats = {"gaps": 0, "generated": 0, "persisted": 0,
                  "llm_called": False, "llm_error": "", "cached": False,
                  "rejected": [], "mode": "rules", "budget": self.budget(now)}
+        # Never derive outbound gaps from an unrestricted local snapshot.
+        if policy is None or not getattr(policy, "allow_memory", True):
+            return stats
+        open_gaps = self.refresh_gaps(now, policy=policy)
+        stats["gaps"] = len(open_gaps)
         if not open_gaps:
             return stats
 
@@ -614,6 +622,12 @@ class UnderstandingService:
             return {"saved_memory_ids": [], "profile_updates": [],
                     "already_answered": False, "status": "pending_confirm",
                     "extraction": ex}
+        # get_question returns a DB row: evidence_ids is JSON text, not a list.
+        q = dict(q, evidence_ids=self.engine._row_to_candidate(q)["evidence_ids"])
+        if q["evidence_ids"] and not self.validate_candidate(q)[0]:
+            return {"saved_memory_ids": [], "profile_updates": [],
+                    "already_answered": False, "status": "blocked",
+                    "saved": False, "reason": "provenance_blocked"}
         if not self.engine.claim_answer(qid):
             fresh = self.engine.get_question(qid)
             return {"saved_memory_ids": [], "profile_updates": [],
@@ -642,7 +656,9 @@ class UnderstandingService:
                 q.get("question") or "", text,
                 allowed_evidence_ids=allowed,
                 dimension=eu.get("dimension"), key=eu.get("key"),
-                use_llm=(settings["mode"] in ("llm", "hybrid") and self.llm is not None),
+                use_llm=(settings["mode"] in ("llm", "hybrid") and self.llm is not None
+                         and policy is not None and getattr(policy, "allow_memory", True)
+                         and self.budget(now)["remaining"] > 0),
                 max_items=3)
             if extraction.get("_meta", {}).get("llm_called"):
                 self._record_call("answer_extraction",
@@ -707,6 +723,10 @@ class UnderstandingService:
         if q["status"] != "pending_confirm":
             return {"ok": False, "reason": "not_pending_confirm",
                     "status": q["status"]}
+        q = dict(q, evidence_ids=self.engine._row_to_candidate(q)["evidence_ids"])
+        self._active_policy = policy
+        if accept is not False and q["evidence_ids"] and not self.validate_candidate(q)[0]:
+            return {"ok": False, "reason": "provenance_blocked", "status": q["status"]}
         if accept is False:
             self.engine.mark_answered(qid, q.get("answer") or "", status="answered")
             return {"ok": True, "discarded": True}
