@@ -4,9 +4,12 @@
 - 当前集成分支：`feature/siu-2.2.1-integration`
 - 集成分支基座：2.2 最终树 `d050733`
 - ChatGPT 修复分支：`feature/siu-2.2-review-fixes`，HEAD `b6d1a1303e0333e652f06426ec8f61ac6d7fcec4`
-- 2.2.1 状态：**本地已验证，尚未推送/合并；远端 CI 未触发**
-- 远端 main：`5ce7665718ad291df19dd49d6d50488dd9439ebb`（2.2）
-- 远端 develop：`41fc546b63c87cf087807bff1371e46a1b8a44ff`（2.2）
+- 2.2.1 状态：**已发布并合并至 develop / main；CI 全绿**
+- 远端集成分支 HEAD：`16516229d95daf9c8d4b8d11bb804c92b5826b31`
+- PR #1：`https://github.com/boendavid03-web/siu/pull/1`（已合并）
+- 远端 develop：`231c480ae3fd3cb78c13c31a7dad40be03990225`
+- 远端 main：`0589f9088074bf5eb23d159a3909aef017807a1e`
+- CI：集成 `47241845275`、main `47243245813`、develop `47243216836`，均 success
 - 真实 8787 实例：**未停、未写、未迁移**
 
 ## 本轮完成
@@ -45,12 +48,11 @@ python tools/eval_real_model_2_2_1.py   # dry-run, no network
 - SQLite 完整性：1,219 个临时测试库 `PRAGMA integrity_check=ok`
 - 合成评测：策略符合率 100%；相关性（仅应问）100%；正确拒绝率 100%；隐私违规 0；事实错误 0
 - 真实模型付费评测：**未执行**
-- 远端 2.2.1 CI：**未触发**
+- 远端 2.2.1 CI：集成 `47241845275` success；main `47243245813` success；develop `47243216836` success
 
 ## 尚未完成 / 下一步
 
-- 推送 `feature/siu-2.2.1-integration`，触发 GitHub Actions；绿后再合并 `develop/main`。
-- 合并后更新远端 main/develop SHA 与本文件。
+- 2.2.1 代码已发布；本条文档更新为发布后状态。
 - 真实模型评测需用户显式授权预算；不得默认 `--live`。
 - 真实 8787 升级仍需用户确认后做：版本识别、SQLite Backup API 备份、迁移 dry-run、隔离启动、PWA/桌面端验证、回滚演练。
 - 2.3 SIU Studio 未开始；本轮冻结非必要认知基础设施修改。
