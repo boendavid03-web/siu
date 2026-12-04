@@ -2,6 +2,45 @@
 
 格式：`日期 | 版本 | 范围 | 变更`。每条变更注明【实测】/【静态】/【未验证】。
 
+## 2026-12-04 ｜ v2.2.1 ｜ 隐私闭环、递归来源、可恢复保存
+
+### 独立审查 ChatGPT 修复分支
+- 审查 `6abacab`、`b6d1a13` 两提交；保留其来源过滤、回答/确认前复核、预算原子预占、Token 上限传递、并发确认保护等有效改动。
+- 【实测】两个远端 CI 均失败于 `test_review_disabled_gap_text_never_sent`：`QuestionGenerator` 直接取前 8 个缺口，空画像 `missing` 挤掉了有证据的 `changing` 缺口。不是测试断言错误，已改为按缺口类型/优先级/证据数量排序。
+
+### 递归来源权限
+- `siu_context/provenance.py`：`check_memory` 递归检查 `structured_data.provenance.parents`；父来源缺失/禁用/删除/类型或敏感不允许 → 整条拒绝；循环与深度 >8 fail-closed。
+- `siu_memory/engine.py`：`add(provenance=...)`；同 `external_id` 幂等并合并父来源；去重仅匹配 active + usage_enabled + 同 sensitivity；新增 `_merge_provenance`。
+- 【实测】`tests/test_understanding_2_2_1.py`：父来源禁用后派生 D/E/画像全阻断；缺失父来源与循环拒绝；重复内容合并 lineage；不同敏感级别不去重。
+
+### 缺口与问题质量
+- `GapDetector(policy=...)` 在生成前过滤记忆/画像；`conflict` 描述不再引用无独立来源的旧值。
+- `UnderstandingService._gap_evidence_allowed`：任一证据记忆不可用则整条 gap 不进入模型；`state()` 对 blocked gap 隐藏原文。
+- `question_generator._rank_gaps`：`conflict/changing/unfinished/uncertain/unexplored/stale/missing` 排序；`support_text` 词面 bigram 守卫拒绝“真实 ID + 完全编造内容”（明确不是语义蕴含）。
+- 【实测】原失败测试转为通过，未删除/弱化断言；新增 12 项 2.2.1 回归。
+
+### 保存与崩溃恢复
+- `proactive_questions` 新增 `claimed_at/claimed_from`；启动时回收超过 15 分钟的 `answering`：有 extraction → `pending_confirm`，否则 `pending`。
+- `answer/confirm` 遇到记忆或画像写入异常返回 `status=save_failed, saved=false`，保留可重试状态并返回 `errors`，不再用 `saved=true` 掩盖失败。
+- `confirm` 必须 `accept is True/False`；`accept=true` 时还要求服务端 `auto_save` 与 `allow_memory` 同时允许。
+- 【实测】新增 `test_memory_write_failure_is_not_reported_as_saved`、`test_profile_write_failure_keeps_question_retryable`、`test_stale_answering_is_recovered`。
+
+### 预算与低打扰
+- `_llm_call` 用 `BEGIN IMMEDIATE` 原子预占；失败调用保留 `ok=0` 计入额度；两个 service 实例共享 SQLite 时只能一个成功。
+- `max_tokens` 从 `llm_token_budget` 传入真实 HTTP 请求；区分“最大输出 token”和请求总消耗，预算按估算/实际 usage 分开记录。
+- 新增 `auto_analyze` 设置（默认 false），面板 queue/next 不再自动调用模型；显式 `/understanding/analyze` 仍可触发。
+- 【实测】`test_review_atomic_budget_across_services`、`test_review_failed_call_consumes_budget`、`test_panel_load_does_not_call_model_without_consent`。
+
+### 前端
+- 设置新增“打开面板时自动分析”（默认关闭）。
+- 待确认回答在前端显式询问“确认保存/丢弃”，调用 `/proactive/confirm {accept}`；保存失败不再提示“已回答”。
+- 【实测】2.2 Chromium E2E 8/8；2.1 Chromium E2E 26/26。
+
+### 验证与未验证
+- 【实测】Python 全量 **198 / 198 OK**；JS 语法 OK；严格隐私扫描 clean；30 例合成评测策略符合率 100%（脚本化期望）。
+- 【未执行】真实付费模型语义评测（工具与预算说明已交付，默认 dry-run）；真实 8787 实例未停/未写/未迁移；远端 CI 尚未在 2.2.1 集成分支触发。
+- 【已知限制】`support_text` 只是词面守卫；主题匹配不能解决中英文同义词；`auto_analyze` 默认关闭改变 2.2 面板行为；去重规则变化需发布说明。
+
 ## 2026-12-04 ｜ v2.2 ｜ Active User Understanding（主动用户理解）
 
 ### 认知缺口
