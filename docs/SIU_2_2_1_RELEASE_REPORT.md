@@ -6,7 +6,12 @@
 - ChatGPT 修复分支：`feature/siu-2.2-review-fixes`
   - `6abacab84f89dd837b119a234d71de1db55e8c43`
   - `b6d1a1303e0333e652f06426ec8f61ac6d7fcec4`
-- 远端状态：**2.2.1 集成分支与 CI 尚未推送/触发；main/develop 仍为 2.2。**
+- 远端集成分支 HEAD：`16516229d95daf9c8d4b8d11bb804c92b5826b31`
+- PR：`https://github.com/boendavid03-web/siu/pull/1`（已合并）
+- 远端 CI：`https://github.com/boendavid03-web/siu/actions/runs/47241845275`，**success**
+- develop 合并提交：`231c480ae3fd3cb78c13c31a7dad40be03990225`
+- main 发布合并提交：`0589f9088074bf5eb23d159a3909aef017807a1e`（此后的文档同步提交不改变代码，见 `git log`）
+- main / develop 发布 CI：run `47243245813` / `47243216836`，均 **success**
 - 真实 8787 实例：**未停、未写、未迁移。**
 
 > 本报告区分【实测】【静态】【未验证】。没有执行的能力不写成已实现。
@@ -87,7 +92,7 @@ AssertionError: '公开主题' not found in '...【缺口】...'
 | 严格隐私扫描 | clean（131 files） | `python tools/privacy_scan.py --strict` |
 | SQLite 完整性 | 1,219 个临时测试库 `PRAGMA integrity_check=ok` | 只读检查临时目录，不触碰真实实例 |
 | 30 例合成评测 | SIU 策略符合率 **100%**；相关性（仅应问）100%；正确拒绝率 100%；隐私违规 0；事实错误 0；证据真实性 100% | 脚本化期望，不是真实语义能力 |
-| GitHub Actions | **未触发 2.2.1** | 集成分支未推送；ChatGPT 分支仍红 |
+| GitHub Actions | **success** | 集成分支 run `47241845275`；main `47243245813`、develop `47243216836` |
 
 补充说明：
 
