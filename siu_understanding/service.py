@@ -33,6 +33,9 @@ DEFAULT_SETTINGS = {
     "feedback_learning": True,
     "auto_save": True,
     "require_confirm": False,
+    # Off by default: opening the panel must not send personal context to a
+    # remote model merely because the page was rendered.
+    "auto_analyze": False,
 }
 
 _PRIORITY_GAIN = {"P0": 0.9, "P1": 0.7, "P2": 0.45}
@@ -55,7 +58,7 @@ def _today(now=None):
 
 class UnderstandingService:
     def __init__(self, db_path, user_id, *, engine, user_model, memory_store,
-                 llm=None, now=None):
+                 llm=None, now=None, llm_accepts_budget=False):
         if not user_id or not str(user_id).strip():
             raise ValueError("user_id 必填，不能为空")
         self.db_path = str(db_path)
@@ -64,6 +67,7 @@ class UnderstandingService:
         self.um = user_model
         self.mem = memory_store
         self.llm = llm
+        self.llm_accepts_budget = bool(llm_accepts_budget)
         self._lock = threading.RLock()
         self._conn = None
         self.gaps = GapStore(self.db_path, self.user_id)
@@ -107,6 +111,7 @@ class UnderstandingService:
                     feedback_learning INTEGER NOT NULL DEFAULT 1,
                     auto_save     INTEGER NOT NULL DEFAULT 1,
                     require_confirm INTEGER NOT NULL DEFAULT 0,
+                    auto_analyze   INTEGER NOT NULL DEFAULT 0,
                     updated_at    TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS understanding_llm_calls (
@@ -132,6 +137,12 @@ class UnderstandingService:
                     ON understanding_runs(user_id, created_at);
                 """
             )
+            cols = {r["name"] for r in conn.execute(
+                "PRAGMA table_info(understanding_settings)")}
+            if "auto_analyze" not in cols:
+                conn.execute(
+                    "ALTER TABLE understanding_settings ADD COLUMN"
+                    " auto_analyze INTEGER NOT NULL DEFAULT 0")
             conn.commit()
 
     # ------------------------------------------------------------------
@@ -146,7 +157,7 @@ class UnderstandingService:
         if row:
             d.update(dict(row))
         for k in ("allow_followup", "auto_extract", "feedback_learning",
-                  "auto_save", "require_confirm"):
+                  "auto_save", "require_confirm", "auto_analyze"):
             d[k] = bool(d.get(k))
         for k in ("daily_llm_calls", "max_questions_per_run", "cooldown_minutes",
                   "llm_token_budget"):
@@ -166,7 +177,7 @@ class UnderstandingService:
             if k == "mode" and v not in ("rules", "llm", "hybrid"):
                 continue
             if k in ("allow_followup", "auto_extract", "feedback_learning",
-                     "auto_save", "require_confirm"):
+                     "auto_save", "require_confirm", "auto_analyze"):
                 cur[k] = bool(v)
             elif k in ("daily_llm_calls", "max_questions_per_run",
                        "cooldown_minutes", "llm_token_budget"):
@@ -184,8 +195,8 @@ class UnderstandingService:
                     (user_id, mode, daily_llm_calls, max_questions_per_run,
                      cooldown_minutes, llm_token_budget, allow_followup,
                      auto_extract, feedback_learning, auto_save, require_confirm,
-                     updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                     auto_analyze, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     mode = excluded.mode,
                     daily_llm_calls = excluded.daily_llm_calls,
@@ -197,13 +208,15 @@ class UnderstandingService:
                     feedback_learning = excluded.feedback_learning,
                     auto_save = excluded.auto_save,
                     require_confirm = excluded.require_confirm,
+                    auto_analyze = excluded.auto_analyze,
                     updated_at = excluded.updated_at
                 """,
                 (self.user_id, cur["mode"], cur["daily_llm_calls"],
                  cur["max_questions_per_run"], cur["cooldown_minutes"],
                  cur["llm_token_budget"], int(cur["allow_followup"]),
                  int(cur["auto_extract"]), int(cur["feedback_learning"]),
-                 int(cur["auto_save"]), int(cur["require_confirm"]), _now_iso()))
+                 int(cur["auto_save"]), int(cur["require_confirm"]),
+                 int(cur["auto_analyze"]), _now_iso()))
             conn.commit()
         try:
             self.feedback.learning_enabled = bool(cur["feedback_learning"])
@@ -224,37 +237,46 @@ class UnderstandingService:
                 "remaining": max(0, limit - used),
                 "tokens": int(row["t"] if row else 0)}
 
-    def _record_call(self, purpose, tokens, ok=True, now=None):
-        if self.settings()["daily_llm_calls"] <= 0:
-            return
+    def _llm_call(self, purpose, prompt, *, now=None):
+        """Reserve a daily call before network I/O; failures also consume quota."""
+        now = now or datetime.now()
+        day = _today(now)
+        call_id = _uid("c")
         with self._lock:
             conn = self._connect()
-            conn.execute(
-                "INSERT INTO understanding_llm_calls"
-                " (call_id, user_id, day, purpose, tokens, ok, created_at)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (_uid("c"), self.user_id, _today(now), purpose, int(tokens),
-                 1 if ok else 0, _now_iso(now)))
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                settings = self.settings()
+                limit = settings["daily_llm_calls"]
+                max_tokens = settings["llm_token_budget"]
+                used = conn.execute(
+                    "SELECT COUNT(*) FROM understanding_llm_calls"
+                    " WHERE user_id = ? AND day = ?", (self.user_id, day)
+                ).fetchone()[0]
+                if used >= limit or max_tokens <= 0 or settings["mode"] == "rules":
+                    raise RuntimeError("llm_budget_exhausted")
+                # Estimate only; the provider's actual usage may differ.
+                tokens = (len(prompt) + 2) // 3 + max_tokens
+                conn.execute(
+                    "INSERT INTO understanding_llm_calls"
+                    " (call_id,user_id,day,purpose,tokens,ok,created_at)"
+                    " VALUES (?,?,?,?,?,?,?)",
+                    (call_id, self.user_id, day, purpose, tokens, 0, _now_iso(now)))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        # Do not hold the SQLite write transaction during network I/O.
+        if self.llm_accepts_budget:
+            result = self.llm(prompt, max_tokens=max_tokens)
+        else:
+            result = self.llm(prompt)
+        with self._lock:
+            conn = self._connect()
+            conn.execute("UPDATE understanding_llm_calls SET ok=1 WHERE call_id=? AND user_id=?",
+                         (call_id, self.user_id))
             conn.commit()
-
-    def _llm_call(self, purpose, prompt, max_tokens=700):
-        """带预算与计数的模型调用；预算耗尽直接抛错，由调用方降级。"""
-        b = self.budget()
-        if b["remaining"] <= 0:
-            raise RuntimeError("llm_budget_exhausted")
-        t0 = time.time()
-        try:
-            text = self.llm(prompt)
-            ok = True
-        except Exception:
-            ok = False
-            raise
-        finally:
-            used = int(len(prompt) / 3) + int(max_tokens / 2)
-            self._record_call(purpose, used, ok=ok)
-        if time.time() - t0 > 30:
-            pass
-        return text
+        return result
 
     # ------------------------------------------------------------------
     # 来源权限
@@ -267,6 +289,24 @@ class UnderstandingService:
             if s:
                 out.append(s)
         return out
+
+    def _gap_evidence_allowed(self, gap, policy):
+        """A gap may only reach the model while *all* of its memory evidence is usable.
+
+        Generic ``missing`` gaps carry no memory evidence and stay valid. Any
+        concrete ``changing / conflict / stale`` gap is dropped if even one
+        source has since been disabled, deleted, superseded or type-blocked.
+        The gap row is kept for the UI so the user can see why it is unavailable;
+        only the outbound prompt is filtered.
+        """
+        ids = [str(x) for x in (gap.get("evidence_memory_ids") or []) if str(x).strip()]
+        if not ids:
+            return True
+        try:
+            rows = self._memory_rows(ids, policy)
+        except Exception:  # noqa: BLE001
+            return False
+        return len(rows) == len(set(ids))
 
     def _memory_rows(self, ids, policy):
         """只返回当前允许使用的记忆行；任何异常都当作不可用。"""
@@ -340,7 +380,9 @@ class UnderstandingService:
     def validate_candidate(self, cand):
         """投递前复核：所有证据必须仍可用；已否认/已抑制的维度不得再问。"""
         policy = getattr(self, "_active_policy", None)
-        if policy is None:
+        if policy is None or not getattr(policy, "allow_memory", True):
+            if cand.get("evidence_ids") or cand.get("generated_by") in ("llm", "follow_up"):
+                return False, "provenance_unavailable"
             return True, "ok"
         try:
             ev = [str(x) for x in (cand.get("evidence_ids") or [])]
@@ -371,14 +413,19 @@ class UnderstandingService:
     # ------------------------------------------------------------------
     # 缺口
     # ------------------------------------------------------------------
-    def refresh_gaps(self, now=None):
-        found = self.detector.detect(now)
+    def refresh_gaps(self, now=None, *, policy=None):
+        detector = (self.detector if policy is None else
+                    GapDetector(self.um, self.mem, self.user_id, policy=policy))
+        found = detector.detect(now)
         persisted = []
         for g in found:
             try:
                 persisted.append(self.gaps.upsert(g, now))
             except Exception:  # noqa: BLE001
                 continue
+        if policy is not None:
+            persisted = [g for g in persisted
+                         if self._gap_evidence_allowed(g, policy)]
         return persisted
 
     # ------------------------------------------------------------------
@@ -424,10 +471,14 @@ class UnderstandingService:
             now = now.replace(tzinfo=None)
         self._active_policy = policy
         settings = self.settings()
-        open_gaps = self.refresh_gaps(now)
-        stats = {"gaps": len(open_gaps), "generated": 0, "persisted": 0,
+        stats = {"gaps": 0, "generated": 0, "persisted": 0,
                  "llm_called": False, "llm_error": "", "cached": False,
                  "rejected": [], "mode": "rules", "budget": self.budget(now)}
+        # Never derive outbound gaps from an unrestricted local snapshot.
+        if policy is None or not getattr(policy, "allow_memory", True):
+            return stats
+        open_gaps = self.refresh_gaps(now, policy=policy)
+        stats["gaps"] = len(open_gaps)
         if not open_gaps:
             return stats
 
@@ -455,7 +506,9 @@ class UnderstandingService:
         # 默认不限定主题枚举：模型可以提出具体实体主题，但是否允许投递仍由
         # ProactiveEngine 的 allow/block/mute + 反馈冷却统一裁决。
         topics = None
-        questions, meta = self.generator.generate(
+        generator = QuestionGenerator(
+            lambda prompt: self._llm_call("question_generation", prompt, now=now))
+        questions, meta = generator.generate(
             open_gaps, entries, allowed_evidence_ids=allowed_ids,
             allowed_topics=topics, existing_questions=existing, goal=goal,
             max_questions=settings["max_questions_per_run"],
@@ -463,10 +516,7 @@ class UnderstandingService:
         if meta.get("llm_called"):
             stats["llm_called"] = True
             stats["llm_error"] = meta.get("error") or ""
-            # 记一次真实调用（失败也计数，防止失败重试打爆预算）
-            prompt_len = 1200
-            self._record_call("question_generation", int(prompt_len / 3) + 300,
-                              ok=bool(meta.get("mode") == "llm"), now=now)
+            # Budget is reserved atomically before the provider is called.
         stats["mode"] = meta.get("mode", "rules")
         stats["rejected"] = meta.get("rejected") or []
         stats["generated"] = len(questions)
@@ -505,7 +555,7 @@ class UnderstandingService:
                                           "reason": "suppressed_or_denied"})
                 continue
             # 同主题 30 天内已经问过：即使措辞不同也先不重复，避免换句话再问一遍。
-            if any(str(r.get("topic") or "") == str(q.get("topic") or "")
+            if any(self.engine.topic_matches(r.get("topic"), q.get("topic"))
                    and str(r.get("status") or "") in ("pending", "answered", "skipped")
                    for r in self.engine.recent_questions(days=30)):
                 stats["rejected"].append({"question": q.get("question"),
@@ -549,7 +599,7 @@ class UnderstandingService:
     # 回答 / 确认
     # ------------------------------------------------------------------
     def _persist_extraction(self, question, extraction, policy, now):
-        saved, updates, skipped = [], [], []
+        saved, updates, skipped, errors = [], [], [], []
         qid = question["qid"]
         evidence = [str(x) for x in (question.get("evidence_ids") or [])]
         for i, m in enumerate(extraction.get("memory_candidates") or []):
@@ -560,6 +610,10 @@ class UnderstandingService:
                     structured={"proactive_qid": qid,
                                 "gap_id": question.get("gap_id"),
                                 "explicit": bool(m.get("explicit"))},
+                    provenance={"origin": "user_answer",
+                                "parents": evidence,
+                                "question_id": qid,
+                                "gap_id": question.get("gap_id")},
                     sensitivity=m.get("sensitivity") or "normal",
                     confidence=float(m.get("confidence") or 0.5),
                     importance=0.6, dedupe=True)
@@ -567,7 +621,9 @@ class UnderstandingService:
                 if mid and mid not in saved:
                     saved.append(mid)
             except Exception as e:  # noqa: BLE001
-                skipped.append({"kind": "memory", "error": str(e)[:80]})
+                item = {"kind": "memory", "error": str(e)[:80]}
+                skipped.append(item)
+                errors.append(item)
         for p in extraction.get("profile_candidates") or []:
             dim, key, val = p.get("dimension"), p.get("key"), p.get("value")
             if dim not in DIMENSIONS or not key:
@@ -593,8 +649,10 @@ class UnderstandingService:
                 if entry:
                     updates.append(entry)
             except Exception as e:  # noqa: BLE001
-                skipped.append({"kind": "profile", "error": str(e)[:80]})
-        return saved, updates, skipped
+                item = {"kind": "profile", "error": str(e)[:80]}
+                skipped.append(item)
+                errors.append(item)
+        return saved, updates, skipped, errors
 
     def answer(self, qid, text, policy, *, auto_save=None, now=None):
         now = now or datetime.now()
@@ -614,15 +672,21 @@ class UnderstandingService:
             return {"saved_memory_ids": [], "profile_updates": [],
                     "already_answered": False, "status": "pending_confirm",
                     "extraction": ex}
+        # get_question returns a DB row: evidence_ids is JSON text, not a list.
+        q = dict(q, evidence_ids=self.engine._row_to_candidate(q)["evidence_ids"])
+        if q["evidence_ids"] and not self.validate_candidate(q)[0]:
+            return {"saved_memory_ids": [], "profile_updates": [],
+                    "already_answered": False, "status": "blocked",
+                    "saved": False, "reason": "provenance_blocked"}
         if not self.engine.claim_answer(qid):
             fresh = self.engine.get_question(qid)
             return {"saved_memory_ids": [], "profile_updates": [],
                     "already_answered": bool(fresh and fresh["status"] == "answered"),
                     "status": (fresh or {}).get("status") or "conflict"}
         text = "" if text is None else str(text).strip()[:2000]
-        do_save = settings["auto_save"] if auto_save is None else bool(auto_save)
+        do_save = settings["auto_save"] and (auto_save is None or bool(auto_save))
         try:
-            if not do_save:
+            if not do_save or policy is None or not getattr(policy, "allow_memory", True):
                 self.engine.mark_answered(qid, text, status="answered")
                 return {"saved_memory_ids": [], "profile_updates": [],
                         "already_answered": False, "status": "answered",
@@ -638,26 +702,34 @@ class UnderstandingService:
                 allowed = [x for x in allowed
                            if x in self._memory_rows([x], policy)]
             eu = q.get("expected_update") or {}
-            extraction = self.extractor.extract(
+            extractor = AnswerExtractor(
+                lambda prompt: self._llm_call("answer_extraction", prompt, now=now))
+            extraction = extractor.extract(
                 q.get("question") or "", text,
                 allowed_evidence_ids=allowed,
                 dimension=eu.get("dimension"), key=eu.get("key"),
-                use_llm=(settings["mode"] in ("llm", "hybrid") and self.llm is not None),
+                use_llm=(settings["mode"] in ("llm", "hybrid") and self.llm is not None
+                         and policy is not None and getattr(policy, "allow_memory", True)
+                         and self.budget(now)["remaining"] > 0),
                 max_items=3)
-            if extraction.get("_meta", {}).get("llm_called"):
-                self._record_call("answer_extraction",
-                                  int(len(text) / 3) + 400,
-                                  ok=bool(extraction.get("_meta", {}).get("mode") == "llm"),
-                                  now=now)
             extraction.pop("_meta", None)
 
             if settings["require_confirm"]:
-                self.engine.set_extraction(qid, extraction, status="pending_confirm")
+                self.engine.set_extraction(qid, extraction, status="pending_confirm", answer=text)
                 return {"saved_memory_ids": [], "profile_updates": [],
                         "already_answered": False, "status": "pending_confirm",
                         "extraction": extraction, "requires_confirm": True}
 
-            saved, updates, skipped = self._persist_extraction(q, extraction, policy, now)
+            saved, updates, skipped, errors = self._persist_extraction(q, extraction, policy, now)
+            if errors:
+                # Never report a successful save when a memory/profile write
+                # actually failed. Keep the question retryable; already-written
+                # rows are idempotent via external_id.
+                self.engine.release_answer(qid, status="pending")
+                return {"saved_memory_ids": saved, "profile_updates": updates,
+                        "already_answered": False, "status": "save_failed",
+                        "saved": False, "reason": "save_failed",
+                        "errors": errors, "skipped": skipped}
             self.engine.mark_answered(qid, text, extraction=extraction, status="answered")
 
             for gid in (extraction.get("resolved_gaps") or []):
@@ -707,18 +779,39 @@ class UnderstandingService:
         if q["status"] != "pending_confirm":
             return {"ok": False, "reason": "not_pending_confirm",
                     "status": q["status"]}
-        if accept is False:
-            self.engine.mark_answered(qid, q.get("answer") or "", status="answered")
-            return {"ok": True, "discarded": True}
+        q = dict(q, evidence_ids=self.engine._row_to_candidate(q)["evidence_ids"])
+        self._active_policy = policy
+        if accept is not False and q["evidence_ids"] and not self.validate_candidate(q)[0]:
+            return {"ok": False, "reason": "provenance_blocked", "status": q["status"]}
+        if accept is not True and accept is not False:
+            return {"ok": False, "reason": "explicit_confirmation_required"}
+        if accept is True and (not self.settings()["auto_save"] or policy is None
+                               or not getattr(policy, "allow_memory", True)):
+            return {"ok": False, "reason": "saving_disabled"}
+        if not self.engine.claim_answer(qid, expected_status="pending_confirm"):
+            return {"ok": False, "reason": "confirmation_in_progress"}
         try:
-            ex = json.loads(q.get("extraction") or "{}")
-        except (ValueError, TypeError):
-            ex = {}
-        saved, updates, skipped = self._persist_extraction(q, ex, policy, now)
-        self.engine.mark_answered(qid, q.get("answer") or "", extraction=ex,
-                                  status="answered")
-        return {"ok": True, "saved_memory_ids": saved, "profile_updates": updates,
-                "skipped": skipped}
+            if accept is False:
+                self.engine.mark_answered(qid, q.get("answer") or "",
+                                          extraction={}, status="answered")
+                return {"ok": True, "discarded": True}
+            try:
+                ex = json.loads(q.get("extraction") or "{}")
+            except (ValueError, TypeError):
+                ex = {}
+            saved, updates, skipped, errors = self._persist_extraction(q, ex, policy, now)
+            if errors:
+                self.engine.release_answer(qid, status="pending_confirm")
+                return {"ok": False, "reason": "save_failed", "status": "pending_confirm",
+                        "saved_memory_ids": saved, "profile_updates": updates,
+                        "errors": errors, "skipped": skipped}
+            self.engine.mark_answered(qid, q.get("answer") or "", extraction=ex,
+                                      status="answered")
+            return {"ok": True, "saved_memory_ids": saved, "profile_updates": updates,
+                    "skipped": skipped}
+        except Exception:
+            self.engine.release_answer(qid, status="pending_confirm")
+            raise
 
     # ------------------------------------------------------------------
     # 反馈 / 状态
@@ -750,6 +843,12 @@ class UnderstandingService:
                 g["evidence_available"] = True
             else:
                 g["evidence_available"] = bool(self._memory_rows(ids, policy))
+            if not g["evidence_available"]:
+                # Do not keep rendering a stale description that may quote a
+                # now-disabled memory. Keep the row/type visible, redact text.
+                g["blocked"] = True
+                g["description"] = "该缺口的来源已不可用，暂不参与分析"
+                g["evidence_summary"] = ""
         try:
             hist = self.um.history(since=(now - timedelta(days=30)).isoformat()) or []
         except Exception:  # noqa: BLE001

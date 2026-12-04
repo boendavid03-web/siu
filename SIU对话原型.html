@@ -10194,6 +10194,14 @@ h1, h2, h3, p, strong, small, li,
       const answer = area ? area.value.trim() : '';
       if (!answer) { toast('先写回答再提交'); return; }
       _pApiPost('/proactive/answer', { qid: qid, answer: answer }).then(function (j) {
+        if (j.status === 'pending_confirm') {
+          const save = window.confirm('这次回答会更新你的记忆或画像。确认保存吗？');
+          _pApiPost('/proactive/confirm', { qid: qid, accept: !!save }).then(function (r) {
+            toast(save ? '已确认保存' : '已丢弃，不写入记忆');
+            loadProactivePanel();
+          }).catch(function (err) { _pToastFail(err, '确认失败'); });
+          return;
+        }
         toast('已回答' + (j.profile_updates ? '，画像已更新' : ''));
         loadProactivePanel();
       }).catch(function (err) { _pToastFail(err, '提交失败'); });
@@ -10285,6 +10293,7 @@ h1, h2, h3, p, strong, small, li,
           '<input class="siu-inp" type="number" min="1" max="5" id="usMaxRun" value="' + (u.max_questions_per_run || 2) + '"></div>' +
         '<div class="siu-settings-row"><div class="sr-main"><strong>生成冷却（分钟）</strong><small>同一上下文版本不重复调用模型</small></div>' +
           '<input class="siu-inp" type="number" min="0" max="1440" id="usCooldown" value="' + (u.cooldown_minutes == null ? 60 : u.cooldown_minutes) + '"></div>' +
+        chk('usAutoAnalyze', u.auto_analyze, '打开面板时自动分析', '默认关闭；开启后打开提问中心会把已授权上下文发给模型') +
         chk('usFollow', u.allow_followup, '允许追问', '每次最多追加一个追问，仍计入配额') +
         chk('usExtract', u.auto_extract, '自动提取回答', '关闭后只保存回答历史，不写记忆/画像') +
         chk('usAutoSave', u.auto_save, '自动保存明确事实', '关闭后所有回答都不落库') +
@@ -10314,6 +10323,7 @@ h1, h2, h3, p, strong, small, li,
         cooldown_minutes: Math.max(0, parseInt(document.getElementById('usCooldown').value, 10) || 0),
         allow_followup: on('usFollow', true), auto_extract: on('usExtract', true),
         auto_save: on('usAutoSave', true), require_confirm: on('usConfirm', false),
+        auto_analyze: on('usAutoAnalyze', false),
         feedback_learning: on('usLearn', true)
       };
       Promise.all([

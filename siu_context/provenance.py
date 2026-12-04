@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Set
 
@@ -89,7 +90,28 @@ class ProvenancePolicy:
 
     # ------------------------------------------------------------------
     def check_memory(self, row: Any) -> Verdict:
-        """单条原始记忆是否允许进入上下文。"""
+        """单条原始记忆是否允许进入上下文（含派生来源递归检查）。"""
+        return self._check_memory(row, seen=set(), depth=0)
+
+    @staticmethod
+    def _provenance_of(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        structured = row.get("structured_data")
+        if isinstance(structured, str):
+            try:
+                structured = json.loads(structured or "{}")
+            except (ValueError, TypeError):
+                structured = {}
+        if not isinstance(structured, dict):
+            return None
+        prov = structured.get("provenance")
+        if isinstance(prov, str):
+            try:
+                prov = json.loads(prov or "{}")
+            except (ValueError, TypeError):
+                prov = {}
+        return prov if isinstance(prov, dict) else None
+
+    def _check_memory(self, row: Any, *, seen: Set[str], depth: int) -> Verdict:
         if not isinstance(row, dict):
             return Verdict(False, R_MISSING)
         mid = str(row.get("memory_id") or "")
@@ -113,6 +135,39 @@ class ProvenancePolicy:
                 return Verdict(False, R_ERROR, [mid])
             if not ok:
                 return Verdict(False, R_PRIVACY, [mid])
+
+        # Derived rows must prove their whole lineage. A row that merely claims
+        # to be independent cannot erase the parent sources it was built from.
+        prov = self._provenance_of(row)
+        if prov:
+            parents = _ids(prov.get("parents"))[:32]
+            if not parents:
+                origin = str(prov.get("origin") or "").strip().lower()
+                # A direct user statement has no memory parent and is its own
+                # source. Model inference or an unnamed derived row must not
+                # use that exemption.
+                if origin in INDEPENDENT_SOURCES or origin == "user_answer":
+                    return Verdict(True)
+                return Verdict(False, R_MISSING, [mid])
+            if depth >= 8:
+                return Verdict(False, R_ERROR, [mid])
+            if mid in seen:
+                return Verdict(False, R_ERROR, [mid])
+            next_seen = set(seen)
+            next_seen.add(mid)
+            for parent_id in parents:
+                if parent_id in next_seen:
+                    return Verdict(False, R_ERROR, [parent_id])
+                try:
+                    parent = self._rows([parent_id]).get(parent_id)
+                except Exception:  # noqa: BLE001
+                    return Verdict(False, R_ERROR, [parent_id])
+                if parent is None:
+                    return Verdict(False, R_MISSING, [parent_id])
+                verdict = self._check_memory(parent, seen=next_seen, depth=depth + 1)
+                if not verdict.allowed:
+                    return Verdict(False, verdict.reason,
+                                   verdict.blocked_ids or [parent_id])
         return Verdict(True)
 
     # ------------------------------------------------------------------
