@@ -60,6 +60,7 @@ python tools/eval_real_model_2_2_1.py   # dry-run, no network
 ## 关键文件
 
 - 发布报告：`docs/SIU_2_2_1_RELEASE_REPORT.md`
+- 真实实例升级方案：`docs/SIU_2_2_1_UPGRADE_PLAN.md`
 - 协同规范：`docs/SIU_AGENT_COLLABORATION.md`
 - 真实评测方案：`docs/SIU_REAL_MODEL_EVALUATION_PLAN.md`
 - 设计：`docs/SIU_2_2_ACTIVE_UNDERSTANDING_DESIGN.md`
