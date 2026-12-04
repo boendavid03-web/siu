@@ -7,9 +7,9 @@
 | 项目 | 实测值 |
 |---|---|
 | 监听 | `127.0.0.1:8787`，PID `7824` |
-| 启动方式 | `python.exe C:\Users\DBY\Desktop\SIU-lines\ui-prototype\siu_deepseek_proxy.py` |
+| 启动方式 | `python.exe <用户目录>\Desktop\SIU-lines\ui-prototype\siu_deepseek_proxy.py` |
 | 进程启动时间 | 2026-12-03 21:41:18 |
-| 代码目录 | `C:\Users\DBY\Desktop\SIU-lines\ui-prototype` |
+| 代码目录 | `<用户目录>\Desktop\SIU-lines\ui-prototype` |
 | Git 分支 / HEAD | `feature/siu-2.1-context-core` / `bd9da6dcbeabc306b1e4fe0574c8978e3927365f` |
 | 版本判断 | 2.1 后期代码，**不是 2.2 / 2.2.1** |
 | 模型配置 | `deepseek-flash`，`https://api.deepseek.com`，key 已配置；未读取或输出密钥 |
@@ -30,7 +30,7 @@
 
 ### 3.1 一致性备份
 
-- 目录：`C:\Users\DBY\Desktop\SIU-lines\upgrade_backups\2.2.1-prep-20261204-093702`
+- 目录：`<用户目录>\Desktop\SIU-lines\upgrade_backups\2.2.1-prep-20261204-093702`
 - 方法：SQLite Backup API，源库以 `mode=ro` 只读打开；JSON 逐个复制；生成 `MANIFEST.json`（12 个文件，含 SHA-256）。
 - 备份库校验：`PRAGMA integrity_check=ok`；`memories=4`，`proactive_questions=9`。
 - 备份未写入仓库，未包含在公开仓库；未打印任何密钥。
@@ -46,7 +46,7 @@
 
 ### 3.3 新版本隔离启动
 
-- 目录：`C:\Users\DBY\Desktop\SIU-lines\upgrade_backups\isolated-2.2.1-run`
+- 目录：`<用户目录>\Desktop\SIU-lines\upgrade_backups\isolated-2.2.1-run`
 - 方式：复制 2.2.1 代码与本轮备份库，端口 `8899`，独立数据目录。
 - 结果：`/health` 200；`/` 200（621,671 bytes）；`/manifest.webmanifest` 200（857 bytes）；日志 `SIU 对话代理已启动: http://127.0.0.1:8899`。
 - 未调用真实模型：页面加载未触发 UnderstandingService；未产生模型请求。
@@ -69,7 +69,7 @@
    - 停止 `siu_deepseek_proxy.py`（PID 7824）；
    - 确认 `8787` 无监听。
 2. **保留旧版本**
-   - 记录 `git -C C:\Users\DBY\Desktop\SIU-lines\ui-prototype rev-parse HEAD` = `bd9da6d`；
+   - 记录 `git -C <用户目录>\Desktop\SIU-lines\ui-prototype rev-parse HEAD` = `bd9da6d`；
    - 不删除旧目录，不删除旧 `memory.db`。
 3. **部署 2.2.1 代码**
    - 将已验证的 2.2.1 代码复制到新目录或覆盖旧目录的代码文件；
@@ -100,3 +100,4 @@
 - 确认使用本轮备份目录；
 - 确认允许停止/重启 `8787` 与 `SIU Guard`；
 - 确认不调用付费真实模型，或单独授权评测预算。
+

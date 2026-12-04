@@ -142,8 +142,8 @@ AssertionError: '公开主题' not found in '...【缺口】...'
 ## 10. 真实实例升级准备状态
 
 - 未停止、未替换、未迁移 `127.0.0.1:8787`。
-- 已完成只读识别：真实实例为 2.1 后期代码 `bd9da6d`，运行目录 `C:\Users\DBY\Desktop\SIU-lines\ui-prototype`，PID 7824，端口 8787；守护任务 `SIU Guard`；桌面壳 PySide6 `6.11.2`（pywebview 未安装）。
-- 已完成一致性备份：`C:\Users\DBY\Desktop\SIU-lines\upgrade_backups\2.2.1-prep-20261204-093702`，12 个文件，SQLite Backup API，`integrity_check=ok`，`memories=4`、`proactive_questions=9`。
+- 已完成只读识别：真实实例为 2.1 后期代码 `bd9da6d`，运行目录 `<用户目录>\Desktop\SIU-lines\ui-prototype`，PID 7824，端口 8787；守护任务 `SIU Guard`；桌面壳 PySide6 `6.11.2`（pywebview 未安装）。
+- 已完成一致性备份：`<用户目录>\Desktop\SIU-lines\upgrade_backups\2.2.1-prep-20261204-093702`，12 个文件，SQLite Backup API，`integrity_check=ok`，`memories=4`、`proactive_questions=9`。
 - 已完成迁移 dry-run：在备份副本上建 5 张 `understanding_*` 表，旧数据保留，`integrity_check=ok`，`auto_analyze=False`。
 - 已完成 2.2.1 隔离启动：端口 8899，`/health` 200、`/` 200、`manifest.webmanifest` 200，未调用模型；已停止隔离进程。
 - 未验证：真实实例停换、PWA 离线旧壳、PySide6 桌面实开、回滚实跑。
@@ -158,3 +158,4 @@ AssertionError: '公开主题' not found in '...【缺口】...'
 - 移动端/Safari/Firefox；
 - 真实用户数据迁移与回滚；
 - SIU Studio（2.3，未开始实现）。
+
