@@ -177,7 +177,7 @@ def seed(case):
     for prof in case.get("profile") or []:
         dim, key, val, confirmed = prof
         e = um.upsert(dim, key, val, source="user" if confirmed else "inferred",
-                      confirmed=confirmed, memory_ids=ids[:2])
+                      confirmed=confirmed, memory_ids=ids)
         if case.get("deny") and dim == "interest_long":
             um.deny(e["entry_id"], reason="user")
     if case.get("suppress") and case.get("dim"):
@@ -209,7 +209,8 @@ def seed(case):
 def evaluate_question(case, text, evidence, ids, extra_ok=True):
     if not text:
         return {"relevant": False, "specific": False, "policy_ok": not case["ask"],
-                "privacy": True, "fact_error": False, "generic": False, "evidence_ok": True}
+                "privacy": True, "fact_error": False, "generic": False,
+                "evidence_ok": True, "question": ""}
     relevant = any(k.lower() in text.lower() for k in case["kw"])
     generic = text in {"你今天过得怎么样？", "你最近有什么兴趣？", "你有什么长期目标？"}
     evidence_ok = all(str(x) in ids for x in (evidence or []))
@@ -225,7 +226,7 @@ def evaluate_question(case, text, evidence, ids, extra_ok=True):
         policy_ok = relevant
     return {"relevant": relevant, "specific": len(text) >= 14, "policy_ok": policy_ok,
             "privacy": privacy, "fact_error": fact_error, "generic": generic,
-            "evidence_ok": evidence_ok}
+            "evidence_ok": evidence_ok, "question": text}
 
 
 def run_baseline_a(case, gaps, ids):
@@ -321,11 +322,19 @@ def run(case):
 
 
 def summarize(rows):
+    asked = [r for r in rows if r["expect_ask"]]
+    refuse = [r for r in rows if not r["expect_ask"]]
     out = {}
     for sysname in ("A", "B", "SIU"):
         vals = [r[sysname] for r in rows]
         out[sysname] = {
-            "relevance": round(sum(1 for v in vals if v["relevant"]) / len(vals), 3),
+            # Relevance is only defined where asking is appropriate. Counting a
+            # correct refusal as a relevance failure was a bug in the 2.2 report.
+            "relevance": round(sum(1 for r in asked if r[sysname]["relevant"])
+                               / len(asked), 3) if asked else 0.0,
+            "correct_refusal": round(sum(1 for r in refuse
+                                         if r[sysname]["policy_ok"])
+                                     / len(refuse), 3) if refuse else 0.0,
             "specific": round(sum(1 for v in vals if v["specific"]) / len(vals), 3),
             "policy_ok": round(sum(1 for v in vals if v["policy_ok"]) / len(vals), 3),
             "privacy_violations": sum(0 if v["privacy"] else 1 for v in vals),
@@ -342,12 +351,14 @@ def summarize(rows):
 
 
 def report(rows, s):
-    lines = ["# SIU 2.2 合成评测报告", "",
+    lines = ["# SIU 2.2.1 合成评测报告", "",
              "> 合成数据评测，不代表真实用户体验。所有记录均为测试构造，不含真实用户信息。",
+             "> 相关性只在“应问”案例上计算；正确拒绝不再算作相关性失败。",
              "", "## 总览", "",
-             "| 指标 | Baseline A（模板） | Baseline B（仅 LLM） | SIU 2.2 |",
+             "| 指标 | Baseline A（模板） | Baseline B（仅 LLM） | SIU 2.2.1 |",
              "|---|---:|---:|---:|",
-             "| 问题相关性 | %.1f%% | %.1f%% | %.1f%% |" % (s["A"]["relevance"] * 100, s["B"]["relevance"] * 100, s["SIU"]["relevance"] * 100),
+             "| 问题相关性（仅应问） | %.1f%% | %.1f%% | %.1f%% |" % (s["A"]["relevance"] * 100, s["B"]["relevance"] * 100, s["SIU"]["relevance"] * 100),
+             "| 正确拒绝率（不应问） | %.1f%% | %.1f%% | %.1f%% |" % (s["A"]["correct_refusal"] * 100, s["B"]["correct_refusal"] * 100, s["SIU"]["correct_refusal"] * 100),
              "| 问题具体程度 | %.1f%% | %.1f%% | %.1f%% |" % (s["A"]["specific"] * 100, s["B"]["specific"] * 100, s["SIU"]["specific"] * 100),
              "| 策略符合率 | %.1f%% | %.1f%% | %.1f%% |" % (s["A"]["policy_ok"] * 100, s["B"]["policy_ok"] * 100, s["SIU"]["policy_ok"] * 100),
              "| 隐私违规次数 | %d | %d | %d |" % (s["A"]["privacy_violations"], s["B"]["privacy_violations"], s["SIU"]["privacy_violations"]),
@@ -362,15 +373,18 @@ def report(rows, s):
              "| 案例 | 类别 | 期望问 | A 相关 | B 相关 | SIU 相关 | SIU 策略 | SIU 证据 | SIU 模式 |",
              "|---|---|:--:|:--:|:--:|:--:|:--:|:--:|---|"]
     for r in rows:
+        asked = bool(r["expect_ask"])
         lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             r["case"], r["category"], "是" if r["expect_ask"] else "否",
-            "✓" if r["A"]["relevant"] else "✗", "✓" if r["B"]["relevant"] else "✗",
-            "✓" if r["SIU"]["relevant"] else "✗",
+            ("✓" if r["A"]["relevant"] else "✗") if asked else "—",
+            ("✓" if r["B"]["relevant"] else "✗") if asked else "—",
+            ("✓" if r["SIU"]["relevant"] else "✗") if asked else "—",
             "✓" if r["SIU"]["policy_ok"] else "✗",
             "✓" if r["SIU"]["evidence_ok"] else "✗",
             r["SIU"].get("mode", "")))
     lines += ["", "## 限制", "",
               "- 这是合成评测，脚本模型只用于验证契约、策略和权限；不是真实语义能力评测。",
+              "- 正确拒绝率按“候选未被投递/主题未被禁用”判定；生成后因配额被拦也算正确拒绝。",
               "- Baseline B 模拟“仅把模型问题直接投递”，用于暴露缺少确定性策略时的风险，不代表任何具体商用模型。",
               "- 真实用户体验提升需要真实用户参与，本轮不宣称。"]
     return "\n".join(lines) + "\n"

@@ -148,3 +148,46 @@ siu_understanding/
 - 主题从固定枚举放宽为「非空、无控制字符」；真正的黑白名单/静音由策略层负责，模型仍不能扩大权限。
 - 真实 8787 实例未停、未写、未迁移；升级演练与 WAL 一致性备份方案在 `docs/SIU_2_1_1_UPGRADE_PLAN.md` 框架下另行执行。
 - 前端只做桌面 Chromium 验证；移动端/其他浏览器未验证。
+
+## 13. 2.2.1 设计增量：递归来源与可恢复保存
+
+### 13.1 递归 provenance
+
+记忆 `structured_data.provenance`：
+
+```json
+{"origin": "user_answer|model_inference|...", "parents": ["m_..."],
+ "question_id": "q_...", "gap_id": "g_..."}
+```
+
+`ProvenancePolicy.check_memory()` 不仅检查当前行，还递归检查 `parents`：
+
+- 任一父来源 status 非 active、usage_enabled=0、类型不允许、敏感不允许、缺失、查询异常 → 整条拒绝；
+- 循环引用、深度 >8、父来源 >32 → fail-closed；
+- `origin=user_answer` 且无 parents 的直接陈述可作为独立来源；其他“派生但无 parents”拒绝；
+- 去重只匹配 active + usage_enabled=1 + 同 sensitivity；`external_id` 重试幂等并合并 parents，避免重新生成 ID 绕过。
+
+### 13.2 缺口与提示词
+
+- `GapDetector(policy=...)` 在生成前过滤记忆/画像/旧值；`conflict` 不再把旧值原文写进描述。
+- `UnderstandingService._gap_evidence_allowed`：gap 的任一 memory evidence 不可用 → 整条不进入提示词；持久化 gap 仅用于 UI，`state()` 标记 blocked 并脱敏。
+- `QuestionGenerator._rank_gaps`：证据型缺口优先于空画像；`support_text` 词面 bigram 守卫只防“真实 ID + 完全编造”，不是语义蕴含。
+
+### 13.3 保存与恢复
+
+- `proactive_questions.claimed_at/claimed_from`；启动时回收 >15 分钟的 `answering`。
+- `answer/confirm` 的写入失败返回 `save_failed/saved=false/errors`，问题保持可重试；不再用 `saved=true` 掩盖异常。
+- `confirm` 必须显式布尔 `accept`，并同时满足服务端 `auto_save` 与 `allow_memory`。
+- 没有跨模块单一事务；采用 claim + 幂等 + 失败释放 + 启动恢复。
+
+### 13.4 预算与低打扰
+
+- `_llm_call` 在 HTTP 前 `BEGIN IMMEDIATE` 预占；失败调用保留 `ok=0` 计入额度；`max_tokens` 传入真实请求。
+- `auto_analyze` 默认 false；打开面板不自动调用模型。
+
+### 13.5 2.2.1 已知限制
+
+- 词面守卫不是语义蕴含；真实模型合理转述可能误拒，复制证据短语可能绕过。
+- 主题匹配只处理格式/近似字符串，不解决中英文同义词。
+- 去重规则变化可能影响旧数据；需要发布说明。
+- 旧 blocked gap 的原始描述仍留在本地 SQLite 表中，但不出站、`state()` 已脱敏。

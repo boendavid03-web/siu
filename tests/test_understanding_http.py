@@ -63,6 +63,7 @@ class UnderstandingHttpTest(unittest.TestCase):
         self._req("POST", "/understanding/settings", {
             "mode": "llm", "daily_llm_calls": 20, "max_questions_per_run": 2,
             "cooldown_minutes": 60, "auto_save": True, "require_confirm": False,
+            "auto_analyze": True,
             "allow_followup": False, "feedback_learning": True})
 
     def tearDown(self):
@@ -144,6 +145,19 @@ class UnderstandingHttpTest(unittest.TestCase):
         self.assertFalse(ans.get("saved"))
         after = self._req("GET", "/memory/list?limit=200")["total"]
         self.assertEqual(before, after)
+
+    def test_panel_load_does_not_call_model_without_consent(self):
+        ids = self._three_world_model()
+        self.llm.capture.reply = question(ids)
+        self._req("POST", "/understanding/settings", {"auto_analyze": False})
+        before = self.llm.count()
+        self._req("GET", "/proactive/queue")
+        self._req("GET", "/proactive/next")
+        self.assertEqual(self.llm.count(), before)
+        # Explicit button/API is an intentional request and still works.
+        st = self._req("POST", "/understanding/analyze", {"force": True})
+        self.assertEqual(st["persisted"], 1)
+        self.assertGreater(self.llm.count(), before)
 
     def test_repeat_refresh_one_llm_call(self):
         ids = self._three_world_model()
