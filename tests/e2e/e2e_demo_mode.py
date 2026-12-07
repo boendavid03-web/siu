@@ -269,26 +269,51 @@ def main() -> int:
         check("S4d-pane 渲染 2 条记录", pane_recs == 2, "records=%r" % pane_recs)
 
         # revise 加字段 → 升级（改一次字段）
+        # 注意：页面上可能同时存在两套工坊弹窗（内置兜底 + install 注入），id 相同，
+        # 必须只操作**当前可见**那一套，否则点到隐藏弹窗上等于没点。
+        _visible_modal = """(function(){
+          var ms = Array.prototype.slice.call(document.querySelectorAll('#siuStudioModal'));
+          var vis = ms.filter(function(m){ return m.style.display && m.style.display !== 'none'; })[0];
+          return vis || null;
+        })()"""
         br.ev("""(function(){ if (window.SIUStudio) SIUStudio.revise(%s); return 1; })()"""
               % json.dumps(mid, ensure_ascii=False))
-        S.wait_js(br, "!!document.querySelector('#siuStudioInstruction')", 15)
+        S.wait_js(br, "!!(%s)" % _visible_modal, 15)
         br.ev("""(function(){
-          var t = document.querySelector('#siuStudioInstruction');
+          var ms = Array.prototype.slice.call(document.querySelectorAll('#siuStudioModal'));
+          var vis = ms.filter(function(m){ return m.style.display && m.style.display !== 'none'; })[0] || ms[0];
+          var t = vis.querySelector('#siuStudioInstruction');
           t.value = '加一个字段：优先级，单选';
           t.dispatchEvent(new Event('input', {bubbles:true})); return 1;
         })()""")
         br.ev("""(function(){
-          var m = document.querySelector('#siuStudioModal');
-          var b = m.querySelector('[data-studio-preview]') ||
-            Array.prototype.slice.call(m.querySelectorAll('button')).filter(function(x){return (x.textContent||'').indexOf('预览')>=0;})[0];
+          var ms = Array.prototype.slice.call(document.querySelectorAll('#siuStudioModal'));
+          var vis = ms.filter(function(m){ return m.style.display && m.style.display !== 'none'; })[0] || ms[0];
+          var b = vis.querySelector('[data-studio-preview]') ||
+            Array.prototype.slice.call(vis.querySelectorAll('button')).filter(function(x){return (x.textContent||'').indexOf('预览')>=0;})[0];
           if (b) b.click(); return 1;
         })()""")
-        time.sleep(1.0)
-        br.ev("""(function(){ var b=document.querySelector('#siuStudioUpgrade'); if(b) b.click(); return 1; })()""")
-        time.sleep(1.0)
+        S.wait_js(br, """(function(){
+          var ms = Array.prototype.slice.call(document.querySelectorAll('#siuStudioModal'));
+          var vis = ms.filter(function(m){ return m.style.display && m.style.display !== 'none'; })[0] || ms[0];
+          var b = vis && vis.querySelector('#siuStudioUpgrade');
+          return !!(b && !b.disabled);
+        })()""", 25)
+        br.ev("""(function(){
+          var ms = Array.prototype.slice.call(document.querySelectorAll('#siuStudioModal'));
+          var vis = ms.filter(function(m){ return m.style.display && m.style.display !== 'none'; })[0] || ms[0];
+          var b = vis && vis.querySelector('#siuStudioUpgrade');
+          if (b) b.click(); return 1;
+        })()""")
 
         _cv, vers = be.req("/studio/modules/%s/versions" % mid)
         v_items = (vers or {}).get("items") or []
+        for _ in range(20):  # 升级是异步的：轮询到出现新版本，别用固定 sleep 赌时序
+            if len(v_items) >= 2:
+                break
+            time.sleep(0.5)
+            _cv, vers = be.req("/studio/modules/%s/versions" % mid)
+            v_items = (vers or {}).get("items") or []
         check("S4e-升级后至少 2 个版本", len(v_items) >= 2,
               "versions=%s" % json.dumps(v_items, ensure_ascii=False)[:200])
         old_ver = next((v.get("version") for v in v_items if not v.get("is_current")), "0.1.0")

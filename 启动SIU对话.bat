@@ -12,7 +12,7 @@ powershell -NoProfile -Command "if (Get-NetTCPConnection -LocalPort %SIU_PROXY_P
 if not errorlevel 1 goto open
 
 rem ---- 2) Python 自检：找不到或版本低于 3.10 时中文报错并暂停 ----
-where python >nul 2>nul
+python -c "import sys" >nul 2>nul
 if errorlevel 1 (
   echo [SIU] 未找到 python：请先安装 Python 3.10 或更高版本，安装时勾选 "Add Python to PATH"，然后重试。
   pause
