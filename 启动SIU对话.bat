@@ -1,15 +1,37 @@
 @echo off
-rem SIU launcher v2: skip if proxy already running; keep error window open.
+chcp 65001 >nul
+rem SIU 对话启动器（完整模式）：端口探测 -> Python 3.10+ 自检 -> 起后端 -> 健康检查 -> 打开浏览器
 cd /d "%~dp0"
+
+set "SIU_URL=http://127.0.0.1:8787/"
+
+rem ---- 1) 端口已被占用：复用已在运行的实例，直接打开页面 ----
 powershell -NoProfile -Command "if (Get-NetTCPConnection -LocalPort 8787 -State Listen -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >nul 2>nul
 if not errorlevel 1 goto open
+
+rem ---- 2) Python 自检：找不到或版本低于 3.10 时中文报错并暂停 ----
 where python >nul 2>nul
 if errorlevel 1 (
-  echo [SIU] Python not found in PATH. Install Python 3.10+ and retry.
+  echo [SIU] 未找到 python：请先安装 Python 3.10 或更高版本，安装时勾选 "Add Python to PATH"，然后重试。
   pause
   exit /b 1
 )
-start "SIU proxy (keep this window open)" /min cmd /c "python siu_deepseek_proxy.py & echo. & echo [SIU] proxy exited, see error above & pause"
-timeout /t 3 >nul
+python -c "import sys; sys.exit(0 if sys.version_info[:2] >= (3, 10) else 1)"
+if errorlevel 1 (
+  echo [SIU] 需要 Python 3.10 或更高版本，当前 Python 版本过低，请升级后重试。
+  python -c "import sys; print('当前版本：', sys.version.split()[0])"
+  pause
+  exit /b 1
+)
+
+rem ---- 3) 启动后端（保留控制台窗口，便于查看日志与报错）----
+start "SIU proxy（保持本窗口打开）" /min cmd /c "python siu_deepseek_proxy.py & echo. & echo [SIU] 后端已退出，详见上方报错 & pause"
+
+rem ---- 4) 等待健康检查通过（最多约 20 秒）----
+powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 20;$i++){ try{ $r=Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8787/health' -TimeoutSec 1; if($r.StatusCode -eq 200){$ok=$true;break} }catch{}; Start-Sleep -Milliseconds 1000 }; if(-not $ok){exit 1}"
+if errorlevel 1 (
+  echo [SIU] 后端健康检查超时，可能仍在启动；稍后手动访问 %SIU_URL%
+)
+
 :open
-for %%f in ("*.html") do start "" "%%f"
+start "" "%SIU_URL%"

@@ -85,6 +85,7 @@ desktop.ini
 
 # ---- 打包产物（可能含用户数据/邀请码）----
 packaging/*.zip
+SIU-Alpha-Windows.zip
 
 # ---- 数据备份目录 ----
 _data_backups/

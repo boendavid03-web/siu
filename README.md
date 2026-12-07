@@ -108,7 +108,7 @@ python -m unittest discover -s tests -p "test_*.py"
 flowchart TB
     subgraph Client["本机客户端"]
         UI["单文件前端 SIU对话原型.html<br/>原生 JS，无框架"]
-        TRAY["桌面壳 SIU桌面版.pyw<br/>PySide6 + QtWebEngine"]
+        TRAY["桌面壳 SIU桌面版.pyw<br/>纯标准库，Edge/可选 PySide6 降级"]
     end
 
     subgraph Server["本地进程 127.0.0.1:8787"]
@@ -145,24 +145,29 @@ flowchart TB
 
 ## 快速开始
 
-```bash
-# 1) 只需要 Python 3.10+，后端零第三方依赖
-python siu_deepseek_proxy.py
+**环境要求**：Windows + Python 3.10 或更高版本；后端与启动器均为**纯标准库，零第三方依赖**，不需要 `pip install` 任何包。
 
-# 2) 浏览器打开
-# http://127.0.0.1:8787/
-```
+### 有 API Key（完整模式）
 
-首次启动会进入引导（11 步）：填 API Key → 名字与身份（必填）→ 教务课表 → 雨课堂 → 偏好 → 作息 → 期望 → 人格 → 推送 → 文件动作 → 课程整理。除前两步外**全部可跳过**。
+1. 双击 `启动SIU对话.bat`（自动启动后端并打开浏览器；想静默后台可双击 `启动SIU桌面版.vbs`）。
+2. 浏览器自动打开 `http://127.0.0.1:8787/`；若未自动打开，手动在浏览器访问该地址。
 
-想要托盘常驻（Windows）：
+### 没有 API Key（演示模式）
 
-```powershell
-pip install PySide6
-pythonw SIU桌面版.pyw --tray
-```
+双击 `演示模式.bat`：后端以 `SIU_DEMO=1` 启动，走本地假模型 + 合成演示数据，**不需要填写任何 API Key**；演示数据写在独立的演示/临时目录，不读写真实状态，关闭命令行窗口即结束。
 
-可选依赖：`playwright`（用于"任意学校可见浏览器登录导入课表"），不装则只用截图/ICS/URL 导入。
+> 说明：演示模式由专门的演示模式分支提供；若当前后端版本尚未包含该支持，`演示模式.bat` 仍会正常启动普通模式，不会报错退出。
+
+首次启动会进入引导（11 步）：填 API Key → 名字与身份（必填）→ 教务课表 → 雨课堂 → 偏好 → 作息 → 期望 → 人格 → 推送 → 文件动作 → 课程整理。除前两步外**全部可跳过**；**演示模式不需要 Key**。
+
+### 桌面托盘（可选）
+
+`SIU桌面版.pyw` 是静默启动器，**同样只使用 Python 标准库**，不需要安装 PySide6：它先检查后端健康状态，再逐级降级开窗（Edge 应用窗口 → 系统提示框）；pywebview / PySide6 仅为可选增强，缺失不影响基本使用。双击 `启动SIU桌面版.vbs` 即可进入托盘后台。
+
+### 可选依赖（不装不影响主流程）
+
+- `playwright`：用于"任意学校可见浏览器登录导入课表"；不装则只用截图 / ICS / URL 导入。
+- `pywebview` / `PySide6`：桌面壳的可选增强窗口后端；缺失时自动降级到 Edge 应用窗口。
 
 ### 环境变量
 
@@ -170,6 +175,8 @@ pythonw SIU桌面版.pyw --tray
 |---|---|---|
 | `SIU_PROXY_PORT` | `8787` | 本地端口 |
 | `SIU_SINGLE_USER` | `1` | 单用户模式：跳过登录/注册/邀请码；设 `0` 恢复多账号 |
+| `SIU_DEMO` | — | `1` = 演示模式：本地假模型 + 临时数据目录 + 界面角标，不读写真实 state |
+| `SIU_ALPHA_DIR` | 程序目录下 `alpha_demo/` | Alpha 演示数据目录（待办/人格演示数据写入位置） |
 | `SIU_OWNER_ID` | 自动推断 | 单用户模式下指定 owner 账号 |
 | `SIU_LLM_PROVIDER` | `deepseek` | 模型供应商 |
 | `SIU_LLM_BASE_URL` | — | 自定义 OpenAI 兼容端点 |

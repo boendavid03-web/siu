@@ -2,6 +2,19 @@
 
 格式：`日期 | 版本 | 范围 | 变更`。每条变更注明【实测】/【静态】/【未验证】。
 
+## Unreleased ｜ Alpha 发布包：评委从零下载即可用
+
+### 启动器与文档
+- 【静态】README 快速开始去掉错误的 `pip install PySide6` + `pythonw SIU桌面版.pyw --tray` 指引：后端与 `SIU桌面版.pyw` 均为纯标准库、零第三方依赖；托盘/Qt 窗口后端（pywebview/PySide6）为可选增强，缺失自动降级到 Edge 应用窗口。
+- 【静态】新增 `演示模式.bat`：设置 `SIU_DEMO=1` 启动，本地假模型 + 合成演示数据，不需要 API Key；后端尚未实现演示模式时仍按普通模式启动，不报错退出。
+- 【静态】`启动SIU对话.bat` 与两个 `.vbs` 增加 Python 3.10+ 自检：找不到解释器或版本过低时中文报错并暂停/弹窗；启动前探测 8787 端口占用，已起实例直接复用并打开页面；健康检查通过后再打开浏览器。
+- 【静态】新增 `requirements.txt`：默认安装列表为空，仅注释说明零第三方依赖与可选项；README 环境变量表补 `SIU_DEMO`、`SIU_ALPHA_DIR`。
+- 【静态】新增 `README-快速开始.txt`：解压 → 启动 → 浏览器三步说明，含数据位置、退出方式、杀毒/防火墙提示。
+
+### 发布打包
+- 【静态】新增 `tools/build_release.py`（纯标准库）：生成根目录 `SIU-Alpha-Windows.zip`，顶层目录固定 `SIU-Alpha-Windows/`；打包前扫描禁带文件名/目录与本机绝对用户路径（`盘符:\Users\`、`/home/`），命中即失败不打包；排除用户数据、备份、日志、`.git`、`tests/`、`tools/`、`packaging/`、构建产物与演示数据目录。
+- 【实测】打包产物 96 个文件、704,451 字节；解压到全新临时目录后以随机端口（8931）+ `SIU_SINGLE_USER=1` 起实例：`/health` 200、`/` 200、`/alpha/panel.js` 200、`/studio/ui.js` 200（另 `/studio/render.js`、`/studio/install.js`、`/sw.js`、`/manifest.webmanifest`、`/icons/icon-192.png` 均 200）；全程未触碰 127.0.0.1:8787 真实实例。
+
 ## 2026-12-07 ｜ v2.3.1 ｜ Studio 收口 + 4321 缺陷修复 + 分支整合
 
 ### 分支整合（不覆盖 2.2.1）
