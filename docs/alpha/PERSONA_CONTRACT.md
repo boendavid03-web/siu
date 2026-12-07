@@ -119,3 +119,49 @@
 | 内部异常 | 认知层/依赖抛出未捕获异常 | HTTP 500；`ok=False`，`error` 记摘要；不向前端泄漏堆栈与本地路径 |
 
 降级路径一律不得：编造工具执行结果、把敏感正文回显给前端、自动重试超过 1 次。
+
+## 7. Day2 实现状态（2026-12-07，Persona 线）
+
+> 本节只登记落地进度，不改动上文契约条款。对应代码：`siu_agent/persona.py`，
+> 前端草稿：`alpha_ui/persona.js`，smoke：`tests/test_persona_engine.py`。
+
+### 7.1 已落地（最小可演示闭环）
+
+- **结构体与校验**：`PersonaRequest` / `PersonaReply` / `PersonaBudget` /
+  `ValidationResult` 字段名与 §1 一致；`validate_persona_request()` 对合法/非法
+  输入分别返回 Ok 与 `400`；错误码常量与 §3 一致。
+- **人格注册表**：`PersonaEngine.list_personas()` 从 `personas.json` 读取 16 个
+  类型，返回 `id` / `name` / 一句话风格描述（汇总 `axes` 与 `style`），不调用模型。
+- **多人格同题 + 综合**：`respond_multi(question, persona_ids, llm, budget, ...)`
+  对每个被选人格单独构造 prompt（`style` / `style_priority` / `forbidden` /
+  `scene_overrides`，可叠加 `scene`），逐个调用注入的 `llm` callable；成功回答
+  ≥2 段后再做一次综合调用，输出综合结论。
+- **自定义人格**：调用方可传自定义人格 dict（至少 `name` + `style`，可带
+  `id` / `axes` / `style_priority` / `forbidden` / `scene_overrides`），与注册表
+  人格走同一条构造与降级路径。
+- **预算与降级**：沿用 `PersonaBudget`（输入/输出 token、超时秒数、每分钟限额
+  字段保留）；任一角色调用失败只降级该槽位（`model_unavailable` / `timeout` /
+  `invalid_schema` / `budget_exhausted`），不影响其它角色与综合段；角色数
+  超过 4、问题为空、`llm` 未注入时返回对应错误码（`400` / `429` / `500`），
+  不抛未捕获异常。
+- **测试证据**：`tests/test_persona_engine.py` 7 条 smoke 通过；断言假模型调用
+  次数 = 角色数 + 1（综合）、两段回答文本不同、综合段同时引用两方要点、失败角色
+  槽位降级而其它角色与综合段照常。
+
+### 7.2 仍是纸上定义 / 尚未接线
+
+- **HTTP 路由未接**：§2 的 `POST /alpha/persona/respond`、`GET /alpha/persona`、
+  `GET /alpha/persona/{id}` 均未注册；当前没有任何 HTTP 入口指向本包，也未在
+  `siu_deepseek_proxy.py` 上挂路由（该文件属集成线独占）。
+- **记忆 / 画像注入未接**：`respond_multi` 当前不读取长期记忆与画像维度，
+  `used_memory_ids` / `used_profile_dimensions` 恒为空；§5.1 的可读范围闸门
+  （active 记忆、sensitive 不出域、denied/suppressed 画像）尚未在本层落地。
+- **超时与限流为字段占位**：超时仅按异常类型映射（`TimeoutError` → `timeout`），
+  未做线程级 wall-clock 计时；`max_requests_per_minute` 滑动窗口未实现；§4 的
+  输入裁剪顺序（记忆 → 画像 → 历史消息）未实现。
+- **会话隔离未在本层落地**：§5.3 跨人格 / 跨会话隔离、共享记忆各自脱敏，依赖
+  后续路由与 Runtime 线；本层不读写记忆、画像与隐私设置（§5.2 只读口径保持）。
+- **前端未挂载**：`alpha_ui/persona.js` 只做渲染与事件绑定，不含 fetch；尚未挂到
+  现有页面或 `SIU对话原型.html`，真实数据由集成线接线时注入。
+- **单轮入口未接路由**：`respond()` 已复用同一调用路径，但未挂到任何 HTTP 路由；
+  schema 校验目前仅覆盖非空与基础类型，模型返回结构校验待补。
