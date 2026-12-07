@@ -299,6 +299,12 @@ def parse_markers(text: str, *, max_total: int = 20) -> dict:
         accepted.append({"kind": kind, "payload": valid})
     pieces.append(raw[last:])
     clean = "".join(pieces)
+    # 多人格结构标记（无 JSON 载荷）先保护起来，避免被下面的“畸形标记”清洗误删。
+    dual_tokens = []
+    def _stash_dual(mm):
+        dual_tokens.append(mm.group(0))
+        return "\x00SIUDUAL%d\x00" % (len(dual_tokens) - 1)
+    clean = re.sub(r"\[\[SIU_DUAL[A-D]\]\]", _stash_dual, clean)
     # 畸形/被截断的标记：主正则没匹配上（JSON 不完整），但仍在正文里 —— 一律视为拒绝并从正文移除，
     # 避免它们原样显示给用户、或被别处宽松的正则二次解析。
     broken = list(re.finditer(r"\[\[SIU_[A-Z_]+", clean))
@@ -310,6 +316,7 @@ def parse_markers(text: str, *, max_total: int = 20) -> dict:
     if broken:
         clean = re.sub(r"\[\[SIU_[A-Z_]+[\s\S]{0,300}?(\]\]|$)", "", clean)
     clean = re.sub(r"\[\[SIU_[A-Z_]*$", "", clean).strip()
+    clean = re.sub(r"\x00SIUDUAL(\d+)\x00", lambda mm: dual_tokens[int(mm.group(1))], clean)
     return {"clean": clean, "markers": accepted, "rejected": rejected,
             "spec_version": MARKER_SPEC_VERSION}
 

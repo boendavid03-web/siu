@@ -118,3 +118,8 @@ siu_guard_task.xml
 
 # ---- E2E 运行产物（合成数据，但每次运行都会变）----
 tests/e2e/e2e_logs/
+
+# ---- 本地临时核对 / 交接草稿（不入库）----
+_fs_check/
+_handoff/
+

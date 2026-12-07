@@ -31,6 +31,20 @@
       root.style.colorScheme = dark ? 'dark' : 'light';
       var meta = document.getElementById('siuThemeColor');
       if (meta) meta.setAttribute('content', dark ? '#1e1d1a' : '#f7f5ef');
+
+      /* 字号先行：与设置面板共用 siu_ui_v1.fontScale，刷新时不会先小后大。
+         s / m / l / xl 对应 0.9 / 1 / 1.1 / 1.22，缩放整体像素，字与间距同比例。
+         预览：URL 带 ?font=s|m|l|xl 时只影响本次渲染，不写回偏好。 */
+      var FS_ZOOM = { s: 0.9, m: 1, l: 1.1, xl: 1.22 };
+      var fsKey = 'm';
+      try {
+        var rf = JSON.parse(localStorage.getItem('siu_ui_v1') || '{}').fontScale;
+        if (FS_ZOOM.hasOwnProperty(rf)) fsKey = rf;
+      } catch (e) { /* 忽略 */ }
+      var fq = (location.search.match(/[?&]font=(s|m|l|xl)(?=&|$)/) || [])[1];
+      if (fq) fsKey = fq;
+      root.setAttribute('data-font', fsKey);
+      if (FS_ZOOM[fsKey] !== 1) root.style.zoom = String(FS_ZOOM[fsKey]);
     })();
   </script>
   <meta name="mobile-web-app-capable" content="yes" />
@@ -3556,6 +3570,7 @@ h1, h2, h3, p, strong, small, li,
     const box = document.querySelector('[data-messages="' + tid + '"]');
     if (!box) return;
     (histories[tid] || []).forEach(function (m) {
+      if (m && m.hidden) return;
       const node = document.createElement('div');
       if (m.role === 'user') {
         node.className = 'user-message';
@@ -5039,7 +5054,7 @@ h1, h2, h3, p, strong, small, li,
 
   const UI_KEY = 'siu_ui_v1';
   const UI_DEFAULTS = {
-    theme: 'auto', density: 'cozy', simple: false,
+    theme: 'auto', density: 'cozy', simple: false, fontScale: 'm',
     pushes: {
       work: { enabled: false, tid: '', time: '08:30', tags: [], last: '' },
       life: { enabled: false, tid: '', time: '21:30', tags: [], last: '' }
@@ -5070,8 +5085,30 @@ h1, h2, h3, p, strong, small, li,
     try { localStorage.setItem(UI_KEY, JSON.stringify(uiPrefs)); } catch (e) { /* 忽略 */ }
   }
 
+  /* 界面字号：四档整体缩放，字与间距同比例，不做局部改字号（避免固定行高被撑破）。
+     s=90% / m=100% / l=110% / xl=122%，与 head 里的先行脚本共用同一张表。 */
+  const SIU_FONT_ZOOM = { s: 0.9, m: 1, l: 1.1, xl: 1.22 };
+  const SIU_FONT_PREVIEW = (function () {
+    try { return (location.search.match(/[?&]font=(s|m|l|xl)(?=&|$)/) || [])[1] || ''; } catch (e) { return ''; }
+  })();
+
+  function siuFontScale() {
+    const v = SIU_FONT_PREVIEW || (uiPrefs && uiPrefs.fontScale);
+    return SIU_FONT_ZOOM.hasOwnProperty(v) ? v : 'm';
+  }
+
+  function siuApplyFontScale() {
+    const key = siuFontScale();
+    const z = SIU_FONT_ZOOM[key];
+    const root = document.documentElement;
+    root.setAttribute('data-font', key);
+    root.style.zoom = z === 1 ? '' : String(z);
+    return key;
+  }
+
   function applyUI() {
     siuPaintTheme();
+    siuApplyFontScale();
     document.body.classList.toggle('ui-compact', uiPrefs.density === 'compact');
     document.body.classList.toggle('ui-simple', !!uiPrefs.simple);
   }
@@ -5335,7 +5372,16 @@ h1, h2, h3, p, strong, small, li,
     let label, tip;
     if (uiPrefs.personaMode === 'off') { label = '人格关闭'; tip = '已关闭人格腔调（点开设置）'; }
     else if (uiPrefs.personaTone === 'neutral') { label = '中性 SIU'; tip = '中性语气，不注入人格身份（点开设置）'; }
-    else { label = uiPrefs.persona + ' ' + p.name; tip = '当前人格：' + p.name + ' · ' + p.line + '（点开切换）'; }
+    else {
+      const ens = ensembleCodes();
+      if (uiPrefs.dual && uiPrefs.personaMode === 'manual' && ens.length > 1) {
+        label = '同答 ' + ens.length + ' 位';
+        tip = '当前 ' + ens.length + ' 位同答：' + ens.map(function (c) { return c + ' ' + personaInfo(c).name; }).join(' + ') + '（点开调整）';
+      } else {
+        label = uiPrefs.persona + ' ' + p.name;
+        tip = '当前人格：' + p.name + ' · ' + p.line + '（点开切换）';
+      }
+    }
     btn.innerHTML = '<img src="' + avatarUrl(uiPrefs.persona) + '" alt=""' + '><span>' + escapeHtml(label) + '</span>';
     btn.title = tip;
   }
@@ -5370,6 +5416,17 @@ h1, h2, h3, p, strong, small, li,
     };
     const ensembleVisible = enabled && mode === 'manual' && dual;
     const ensembleLabel = ensembleCodes().map(function (c) { return c + ' ' + personaInfo(c).name; }).join(' + ');
+    const applyCount = ensembleCodes().length;
+    const canApply = enabled && mode === 'manual' && dual && applyCount >= 2;
+    const applyStatus = !enabled
+      ? '人格已关闭'
+      : mode !== 'manual'
+        ? '先切到手动模式'
+        : !dual
+          ? '先打开上面的「多人格同答」'
+          : applyCount < 2
+            ? '至少选 2 位人格'
+            : '已选 ' + applyCount + ' 位：' + ensembleLabel;
     openModal('人格', '' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>形象</strong><small>经典形象是原版 16 型画风，SIU 形象是像素版</small></div>' +
       '<div class="siu-seg">' + aStyle('classic', '经典') + aStyle('siu', 'SIU') + '</div></div>' +
@@ -5377,6 +5434,10 @@ h1, h2, h3, p, strong, small, li,
       '<div class="siu-seg" id="siuPersonaMode">' + modeBtn('manual', '手动') + modeBtn('auto', '自动推荐') + modeBtn('off', '关闭') + '</div></div>' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>多人格同答</strong><small>同一条消息由 2–4 位人格各写一段，只对照表达，不改任务、记账和标记</small></div>' +
       '<button class="siu-switch ' + (dual ? 'on' : '') + '" id="siuPersonaDual" ' + (enabled ? '' : 'disabled') + '><i></i></button></div>' +
+      '<div class="siu-persona-actions" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-soft)">' +
+      '<div style="min-width:0;flex:1"><div style="font-size:11.5px;color:var(--muted);line-height:1.5">' + escapeHtml(applyStatus) + '</div>' +
+      (canApply ? '<div style="font-size:10.5px;color:var(--muted);margin-top:2px">确认后直接回输入框发消息</div>' : '') + '</div>' +
+      '<button class="soft-button primary" id="siuPersonaApply" ' + (canApply ? '' : 'disabled') + ' style="flex:0 0 auto;' + (canApply ? '' : 'opacity:.45;cursor:not-allowed;') + '">确认并开始同答' + (canApply ? ' · ' + applyCount + ' 位' : '') + '</button></div>' +
       '<div id="siuPersonaEnsemble" style="' + (ensembleVisible ? '' : 'display:none') + '">' +
       '<p style="font-size:11.5px;color:var(--muted);margin:0 0 8px">本轮同答：' + escapeHtml(ensembleLabel) + '</p>' +
       '<div class="siu-persona-grid">' + codes.map(ensCell).join('') + '</div>' +
@@ -5420,14 +5481,19 @@ h1, h2, h3, p, strong, small, li,
     const dualBtn = document.getElementById('siuPersonaDual');
     if (dualBtn) dualBtn.addEventListener('click', function () {
       if (!personaEnabled()) { toast('先把人格模式切到手动或自动推荐'); return; }
-      if (uiPrefs.personaMode !== 'manual') { toast('多人格同答只在手动模式可用'); return; }
-      uiPrefs.dual = !uiPrefs.dual;
+      const cameFromAuto = uiPrefs.personaMode !== 'manual';
+      if (cameFromAuto) uiPrefs.personaMode = 'manual';
+      if (cameFromAuto) uiPrefs.dual = true;
+      else uiPrefs.dual = !uiPrefs.dual;
       if (uiPrefs.dual && !uiPrefs.ensemble.length) {
         const alt = uiPrefs.dualAlt && uiPrefs.dualAlt !== uiPrefs.persona ? uiPrefs.dualAlt : flipTF(uiPrefs.persona);
         if (alt && alt !== uiPrefs.persona && PERSONAS[alt]) uiPrefs.ensemble = [alt];
       }
       if (!uiPrefs.dual) uiPrefs.ensemble = [];
-      saveUI(); openPersonaPanel();
+      saveUI();
+      if (cameFromAuto) postPersonaConfig({ mode: 'manual', current: uiPrefs.persona });
+      openPersonaPanel();
+      if (cameFromAuto) toast('已切到手动模式并开启多人格同答');
     });
     document.querySelectorAll('[data-ensemble]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -5445,6 +5511,18 @@ h1, h2, h3, p, strong, small, li,
         uiPrefs.dualAlt = list[0] || flipTF(uiPrefs.persona);
         saveUI(); openPersonaPanel();
       });
+    });
+    const applyBtn = document.getElementById('siuPersonaApply');
+    if (applyBtn) applyBtn.addEventListener('click', function () {
+      if (!personaEnabled()) { toast('请先开启人格'); return; }
+      if (uiPrefs.personaMode !== 'manual') { toast('多人格同答需要手动模式'); return; }
+      if (!uiPrefs.dual || ensembleCodes().length < 2) { toast('至少选 2 位人格再开始同答'); return; }
+      saveUI();
+      renderPersonaPill();
+      closeModal();
+      const input = document.getElementById('messageInput');
+      if (input) input.focus();
+      toast('已开启 ' + ensembleCodes().length + ' 位同答，直接发消息即可');
     });
     document.querySelectorAll('[data-avatar-style]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -5623,6 +5701,8 @@ h1, h2, h3, p, strong, small, li,
       '<div class="siu-seg">' + seg('theme', 'light', '浅色') + seg('theme', 'dark', '深色') + seg('theme', 'auto', '跟随') + '</div></div>' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>界面密度</strong><small>紧凑会缩小对话行与任务行</small></div>' +
       '<div class="siu-seg">' + seg('density', 'cozy', '舒适') + seg('density', 'compact', '紧凑') + '</div></div>' +
+      '<div class="siu-settings-row"><div class="sr-main"><strong>字号</strong><small>整体缩放，字和间距一起变；截图、投影看不清时调大</small></div>' +
+      '<div class="siu-seg">' + seg('fontScale', 's', '小') + seg('fontScale', 'm', '标准') + seg('fontScale', 'l', '大') + seg('fontScale', 'xl', '特大') + '</div></div>' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>人格</strong><small>' + escapeHtml(uiPrefs.personaMode === 'off' ? '人格关闭' : uiPrefs.personaTone === 'neutral' ? '中性 SIU · 不注入身份' : (uiPrefs.personaMode === 'auto' ? '自动推荐 · ' : '') + uiPrefs.persona + ' ' + personaInfo(uiPrefs.persona).name) + ' · ' + (uiPrefs.avatarStyle === 'classic' ? '经典形象' : 'SIU 形象') + '</small></div>' +
       '<button class="soft-button" data-ui-persona="1">切换</button></div>' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>简化模式</strong><small>只保留 Work / Life，隐藏时间线、文件、复盘</small></div>' +
@@ -6135,14 +6215,15 @@ h1, h2, h3, p, strong, small, li,
     return { clean: text.replace(re, '').trim(), tags: last };
   }
 
-  function sendToThread(tid, text) {
+  function sendToThread(tid, text, opts) {
+    opts = opts || {};
     if (liveBusy) { toast('上一条还在回复中，稍后再试'); return false; }
     if (!document.querySelector('[data-thread-page="' + tid + '"]')) restoreThread(tid, threadTitle(tid) || '每日推送');
     const box = document.querySelector('[data-messages="' + tid + '"]');
     if (!box) return false;
     const history = histories[tid] || (histories[tid] = []);
-    history.push({ role: 'user', content: text, ts: Date.now() });
-    if (state.thread === tid && typeof appendUser === 'function') appendUser(text);
+    history.push({ role: 'user', content: text, ts: Date.now(), hidden: !!opts.hidden });
+    if (!opts.hidden && state.thread === tid && typeof appendUser === 'function') appendUser(text);
     registerThread(tid);
     touchThread(tid);
     scheduleSave();
@@ -6743,7 +6824,7 @@ h1, h2, h3, p, strong, small, li,
     saveUI();
     const tid = r.tid || 'today';
     sendToThread(tid, '【日记提醒】今天想用三句话记一下吗？发生了什么、什么感受、明天一件小事。' +
-      '你回答后，在正文后单独输出 [[SIU_DIARY {"did":"…","felt":"…","tomorrow":"…","mood":"平静|有劲|有点累|烦|还不错"}]]，正文只回一两句温和的话，不要追问太多。');
+      '你回答后，在正文后单独输出 [[SIU_DIARY {"did":"…","felt":"…","tomorrow":"…","mood":"平静|有劲|有点累|烦|还不错"}]]，正文只回一两句温和的话，不要追问太多。', { hidden: true });
   }
 
   /* ---------------- AI 协议：加模块 / 记到模块 ---------------- */

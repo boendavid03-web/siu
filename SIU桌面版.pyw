@@ -474,7 +474,9 @@ def open_pyside(start_hidden=False):
     win.setWindowIcon(app_icon)
     apply_native_icon(win)
     view = QWebEngineView()
-    view.load(QUrl(APP_URL))
+    # 每次启动带时间戳，绕开 QtWebEngine / Service Worker 的旧壳缓存；
+    # 否则代理还没起来时页面会回退到旧 HTML，后面一直不再刷新。
+    view.load(QUrl(APP_URL + "?v=" + str(int(time.time()))))
     win.setCentralWidget(view)
     win.resize(WIN_WIDTH, WIN_HEIGHT)
 
