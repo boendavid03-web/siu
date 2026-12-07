@@ -2,8 +2,9 @@
 # 表现为“未找到 python”“'do' 不是内部或外部命令”这类假故障。
 *.bat text eol=crlf
 *.cmd text eol=crlf
-*.vbs text eol=crlf
 *.ps1 text eol=crlf
+# .vbs 是 UTF-16LE：绝不能参与行尾转换（会被 eol 转换写成非法代理对，WSH 直接报错）
+*.vbs binary
 # 二进制 / 生成物
 *.zip binary
 *.ico binary

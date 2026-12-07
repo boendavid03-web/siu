@@ -37,24 +37,21 @@ class ReleasePackageContractTests(unittest.TestCase):
         self.assertEqual([], problems)
 
     def test_windows_scripts_keep_crlf(self) -> None:
-        scripts = [f for f in self.included if f.suffix.lower() in {".bat", ".cmd", ".vbs"}]
-        self.assertTrue(scripts, "发布包内应至少有一个 Windows 脚本")
+        scripts = [f for f in self.included if f.suffix.lower() in {".bat", ".cmd"}]
+        self.assertTrue(scripts, "发布包内应至少有一个 .bat/.cmd 启动脚本")
         for f in scripts:
             fixed = build_release._normalize_crlf(f.read_bytes())
-            self.assertTrue(build_release._has_crlf(fixed) or build_release._has_crlf(f.read_bytes()),
-                            f"{f.name} 必须是 CRLF 行尾")
             self.assertTrue(build_release._has_crlf(fixed), f"{f.name} 规范化后仍无 CRLF")
 
-    def test_vbs_encoding_survives_normalization(self) -> None:
-        """UTF-16 的 .vbs 不能被字节级替换搞坏（BOM 与内容都要保住）。"""
+    def test_vbs_stays_binary_safe(self) -> None:
+        """UTF-16 的 .vbs 不能被当成文本做行尾转换（会产生非法代理对，WSH 直接报错）。"""
         for f in self.included:
             if f.suffix.lower() != ".vbs":
                 continue
             raw = f.read_bytes()
-            fixed = build_release._normalize_crlf(raw)
-            if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-                self.assertTrue(fixed.startswith(raw[:2]), f"{f.name} BOM 丢失")
-                self.assertIn("WScript", fixed.decode("utf-16"))
+            self.assertTrue(raw.startswith((b"\xff\xfe", b"\xfe\xff")), f"{f.name} 应保留 UTF-16 BOM")
+            text = raw.decode("utf-16")  # 解码失败即说明文件已被行尾转换损坏
+            self.assertIn("WScript", text)
 
     def test_user_data_never_included(self) -> None:
         for name in ("settings.json", "siu_state.json", "siu_persona.json"):

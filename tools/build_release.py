@@ -75,7 +75,8 @@ INCLUDE_DIRS = [
 
 # 必须以 CRLF 行尾入包的脚本（cmd.exe 解析 LF-only 的 .bat 会把 for/if 块截断，
 # 表现为“未找到 python”“'do' 不是内部或外部命令”这类假故障）。
-CRLF_SUFFIXES = {".bat", ".cmd", ".vbs"}
+# .vbs 是 UTF-16LE，由 .gitattributes 标成 binary 防止行尾转换，这里不再改动。
+CRLF_SUFFIXES = {".bat", ".cmd"}
 
 # tools/ 默认整体排除（开发脚本不进包），但启动器 .bat 直接调用的运行时脚本必须入包，
 # 否则“解压即用”会假报“端口都被占用 / 健康检查超时”。
