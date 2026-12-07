@@ -357,7 +357,8 @@ def run_isolation_checks() -> int:
 
 
 def regression_hint() -> str:
-    py = r"C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe"
+    # 用当前解释器路径，避免把任何本机绝对路径写进仓库
+    py = sys.executable or "python"
     return (
         "==== 2.1 / 2.2 回归（由集成线在隔离实例执行，本脚本不复制其内容）====\n"
         "cd <仓库根目录>\n"

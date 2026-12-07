@@ -7,7 +7,7 @@
 ## 0. 全局约定
 
 - 目标：自然语言 → manifest → 动态界面 → 数据 CRUD → 版本存档 / 回滚，闭环跑通「科研论文管理」。
-- Python：`C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe`（3.10），测试用 **unittest discover**（不是 pytest）。
+- Python：3.10（命令 `python`，Windows 上通常在 `%LOCALAPPDATA%\Programs\Python\Python310\python.exe`），测试用 **unittest discover**（不是 pytest）。
 - 禁止：`eval` / `exec` / 动态 import 用户内容 / 起子进程执行模块声明 / 真实付费模型调用。
 - 所有数据必须按 `user_id` 隔离；不接受请求体里的 user_id。
 - 所有新文件用 UTF-8 无 BOM，Python 用 `from __future__ import annotations`。
