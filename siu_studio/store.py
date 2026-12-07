@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .manifest import ManifestError, validate_manifest, validate_record
+from .schema import ManifestError, validate_manifest, validate_record
+from .versions import VersionArchive
 
 
 def _now() -> str:
@@ -57,6 +58,7 @@ class StudioStore:
 
     def __init__(self, db_path: Path | str) -> None:
         self._db_path = str(db_path)
+        self._archive = VersionArchive(self._connect)
 
     # ------------------------------------------------------------ 连接管理
 
@@ -152,13 +154,7 @@ class StudioStore:
                     (uid, mid, json.dumps(normalized, ensure_ascii=False),
                      version, now, now),
                 )
-                conn.execute(
-                    "INSERT INTO studio_versions "
-                    "(user_id, module_id, version, manifest_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (uid, mid, version,
-                     json.dumps(normalized, ensure_ascii=False), now),
-                )
+                self._archive.snapshot(uid, mid, version, normalized, conn=conn)
         except sqlite3.Error as exc:
             raise RuntimeError("创建模块失败：%s" % exc) from exc
         module = self.get_module(uid, mid)
@@ -179,25 +175,16 @@ class StudioStore:
                     return None
 
                 old_version = row["current_version"]
-                old_manifest = row["manifest_json"]
+                old_manifest = json.loads(row["manifest_json"])
                 if new_version == old_version:
                     raise ValueError("version_must_change")
 
                 now = _now()
                 # 先把旧状态写为版本快照（非破坏），再写入新版本快照
-                conn.execute(
-                    "INSERT OR REPLACE INTO studio_versions "
-                    "(user_id, module_id, version, manifest_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (uid, mid, old_version, old_manifest, row["created_at"]),
-                )
-                conn.execute(
-                    "INSERT OR REPLACE INTO studio_versions "
-                    "(user_id, module_id, version, manifest_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (uid, mid, new_version,
-                     json.dumps(normalized, ensure_ascii=False), now),
-                )
+                self._archive.snapshot(uid, mid, old_version, old_manifest,
+                                        created_at=row["created_at"], conn=conn)
+                self._archive.snapshot(uid, mid, new_version, normalized,
+                                        created_at=now, conn=conn)
                 conn.execute(
                     "UPDATE studio_modules SET manifest_json = ?, "
                     "current_version = ?, updated_at = ? "
@@ -256,56 +243,13 @@ class StudioStore:
     # ------------------------------------------------------------ 版本
 
     def list_versions(self, uid: str, mid: str) -> list[dict]:
-        try:
-            with self._connect() as conn:
-                module = conn.execute(
-                    "SELECT active, current_version FROM studio_modules "
-                    "WHERE user_id = ? AND module_id = ?",
-                    (uid, mid),
-                ).fetchone()
-                if module is None:
-                    return []
-                rows = conn.execute(
-                    "SELECT version, created_at FROM studio_versions "
-                    "WHERE user_id = ? AND module_id = ? "
-                    "ORDER BY created_at ASC, version ASC",
-                    (uid, mid),
-                ).fetchall()
-                return [{
-                    "version": row["version"],
-                    "created_at": row["created_at"],
-                    "active": bool(module["active"]),
-                    "is_current": row["version"] == module["current_version"],
-                } for row in rows]
-        except sqlite3.Error as exc:
-            raise RuntimeError("列出版本失败：%s" % exc) from exc
+        return self._archive.list_versions(uid, mid)
 
     def rollback(self, uid: str, mid: str, version: str) -> dict | None:
         """非破坏回滚：恢复到该版本快照；不删版本行、不删记录。"""
-        try:
-            with self._connect() as conn:
-                row = conn.execute(
-                    "SELECT manifest_json FROM studio_versions "
-                    "WHERE user_id = ? AND module_id = ? AND version = ?",
-                    (uid, mid, version),
-                ).fetchone()
-                if row is None:
-                    return None
-                owned = conn.execute(
-                    "SELECT 1 FROM studio_modules "
-                    "WHERE user_id = ? AND module_id = ?",
-                    (uid, mid),
-                ).fetchone()
-                if owned is None:
-                    return None
-                conn.execute(
-                    "UPDATE studio_modules SET manifest_json = ?, "
-                    "current_version = ?, updated_at = ? "
-                    "WHERE user_id = ? AND module_id = ?",
-                    (row["manifest_json"], version, _now(), uid, mid),
-                )
-        except sqlite3.Error as exc:
-            raise RuntimeError("回滚失败：%s" % exc) from exc
+        restored = self._archive.rollback(uid, mid, version)
+        if restored is None:
+            return None
         return self.get_module(uid, mid)
 
     # ------------------------------------------------------------ 记录
