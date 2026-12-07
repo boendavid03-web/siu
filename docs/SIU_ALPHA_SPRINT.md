@@ -56,6 +56,16 @@
 | 课表等其他只读工具 | ⛔ 未实现 | 本批只降级出 `read_todos` + `write_todo` 两只 |
 | 审计 JSONL 落盘 / 429 限流 / 撤销栈 | ⛔ 未实现 | 审计仅内存记录；限流只有"单次 ≤4 人格"这一条硬约束 |
 
+## Day3 集成状态（一个分支同时可演 B 与 C）
+
+| 事项 | 状态 | 证据 |
+|---|---|---|
+| Studio 2.3.1 集成分支与 Alpha 集成分支合并 | ✅ 完成 | `feature/alpha-demo`，merge commit `7263fdd`；proxy 里 alpha/studio 两段转交并存，HTML 四个 script 全保留 |
+| 合并后单测 | ✅ 完成 | **419 条 OK**（`unittest discover -s tests -p "test_*.py"`） |
+| 合并后 Studio 闭环 B | ✅ 完成 | `e2e_2_3.py` **57 断言 fail=0**（真实 Chromium 点击 + 真实 SQLite） |
+| 合并后 Alpha 闭环 C | ✅ 完成 | `e2e_alpha_panel.py` **17 断言 fail=0** |
+| 现场演示手册 | ✅ 完成 | `docs/SIU_ALPHA_DEMO_RUNBOOK.md`（隔离端口起实例、两闭环点击顺序、兜底 API、真假边界） |
+
 ## 三条演示闭环（所有实现的验收锚点）
 
 - **A 认知**：对话 → 提取记忆 → 主动提问 → 更新画像 → 用户可纠正 → 后续回答体现。
