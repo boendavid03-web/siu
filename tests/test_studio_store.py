@@ -206,6 +206,74 @@ class TestStudioStore(unittest.TestCase):
         self.assertIn("title", ctx.exception.fields)
         self.assertTrue(ctx.exception.errors)
 
+    # ---------------------------------------------------------- 遗留字段 vs 外部输入
+
+    def test_rollback_update_preserves_legacy_unknown_field(self):
+        """回滚到旧版本后 update_record：当前 Schema 不认识的历史遗留字段必须保留。"""
+        self.store.create_module(self.uid_a, _manifest("0.1.0"))
+        rec = self.store.create_record(
+            self.uid_a, "paper-manager", {"title": "首轮论文"})
+
+        # 升级 V2：新增 github_url 字段并写入链接
+        v2 = _manifest("0.2.0")
+        v2["schema"]["fields"].append(
+            {"key": "github_url", "label": "GitHub 链接", "type": "text",
+             "required": False, "max_len": 200})
+        self.store.update_module(self.uid_a, "paper-manager", v2)
+        self.store.update_record(
+            self.uid_a, "paper-manager", rec["rid"],
+            {"github_url": "https://github.com/example/siu-paper"})
+
+        # 回滚 V1：当前 Schema 已不认识 github_url
+        self.store.rollback(self.uid_a, "paper-manager", "0.1.0")
+
+        # V1 视角下只改标题；修复前 V2 遗留字段会被整条覆盖写回时静默丢弃
+        self.store.update_record(
+            self.uid_a, "paper-manager", rec["rid"], {"title": "首轮论文-改标题"})
+
+        row = self.store.get_record(
+            self.uid_a, "paper-manager", rec["rid"])
+        self.assertEqual(row["data"]["title"], "首轮论文-改标题")
+        self.assertEqual(row["data"]["github_url"],
+                         "https://github.com/example/siu-paper")
+
+        # 直读 SQLite 原始 data_json，证明字段确实落库（不是读缓存）
+        conn = sqlite3.connect(self.db_path)
+        try:
+            raw = conn.execute(
+                "SELECT data_json FROM studio_records "
+                "WHERE user_id = ? AND module_id = ? AND rid = ?",
+                (self.uid_a, "paper-manager", rec["rid"])).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("github_url", raw)
+        self.assertIn("https://github.com/example/siu-paper", raw)
+
+    def test_external_unknown_field_not_persisted(self):
+        """客户端本次请求体带来的未知字段属于外部输入，必须拒绝/丢弃，不得落库。"""
+        self.store.create_module(self.uid_a, _manifest())
+
+        # create 路径：注入的未知键不得写入
+        rec = self.store.create_record(
+            self.uid_a, "paper-manager",
+            {"title": "外部注入尝试", "evil_field": "injected",
+             "github_url": "should-not-land"})
+        data = self.store.get_record(
+            self.uid_a, "paper-manager", rec["rid"])["data"]
+        self.assertEqual(data["title"], "外部注入尝试")
+        self.assertNotIn("evil_field", data)
+        self.assertNotIn("github_url", data)
+
+        # update 路径：同样不得把请求体里的未知键写进库，遗留旧值也不被其覆盖
+        self.store.update_record(
+            self.uid_a, "paper-manager", rec["rid"],
+            {"status": "已投稿", "evil_field": "injected-2"})
+        data2 = self.store.get_record(
+            self.uid_a, "paper-manager", rec["rid"])["data"]
+        self.assertEqual(data2["status"], "已投稿")
+        self.assertNotIn("evil_field", data2)
+        self.assertNotIn("github_url", data2)
+
     # ---------------------------------------------------------- 删除模块
 
     def _raw_count(self, table: str, uid: str, mid: str) -> int:

@@ -359,6 +359,16 @@ class StudioStore:
         except sqlite3.Error as exc:
             raise RuntimeError("读取记录失败：%s" % exc) from exc
 
+    @staticmethod
+    def _known_field_keys(manifest: dict) -> set[str]:
+        """当前 Schema 认识的字段 key 集合。"""
+        schema = manifest.get("schema")
+        fields = schema.get("fields") if isinstance(schema, dict) else None
+        if not isinstance(fields, list):
+            return set()
+        return {f["key"] for f in fields
+                if isinstance(f, dict) and isinstance(f.get("key"), str)}
+
     def update_record(self, uid: str, mid: str, rid: str,
                       data: dict) -> dict | None:
         try:
@@ -377,20 +387,33 @@ class StudioStore:
         except sqlite3.Error as exc:
             raise RuntimeError("读取记录失败：%s" % exc) from exc
 
-        merged = dict(existing)
+        known = self._known_field_keys(manifest)
+
+        # ① 历史遗留：旧版本写入、当前 Schema 已不认识的字段。原样保留，
+        #    不参与校验，更新后随记录一起写回（回滚视角下不丢旧数据）。
+        legacy = {k: v for k, v in existing.items() if k not in known}
+
+        # ② 外部输入：请求体里带来的未知键属于注入尝试，继续丢弃——
+        #    只把当前 Schema 认识的字段交给校验器，未知键既不校验也不落库。
+        candidate = {k: existing[k] for k in known if k in existing}
         if isinstance(data, dict):
-            merged.update(data)
-        cleaned, errors = validate_record(manifest, merged, partial=True)
+            for k in known:
+                if k in data:
+                    candidate[k] = data[k]
+        cleaned, errors = validate_record(manifest, candidate, partial=True)
         if errors:
             raise ManifestError("记录不合法", errors=list(errors.values()),
                                 fields=errors)
+
+        record = dict(cleaned)
+        record.update(legacy)
 
         try:
             with self._connect() as conn:
                 conn.execute(
                     "UPDATE studio_records SET data_json = ?, updated_at = ? "
                     "WHERE user_id = ? AND module_id = ? AND rid = ?",
-                    (json.dumps(cleaned, ensure_ascii=False), _now(),
+                    (json.dumps(record, ensure_ascii=False), _now(),
                      uid, mid, rid),
                 )
         except sqlite3.Error as exc:

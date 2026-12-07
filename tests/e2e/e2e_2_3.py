@@ -36,7 +36,11 @@ RESULTS = []
 DESC = "我要管理科研论文：标题、期刊、状态、投稿日期"
 PAPER_A = "Test Paper A"
 PAPER_B = "Test Paper B"
+PAPER_C = "Test Paper C"
+PAPER_C_TITLE2 = "Test Paper C-renamed"
+GITHUB_URL = "https://github.com/example/siu-paper-c"
 REVISE_INSTRUCTION = "加一个字段：笔记，长文本"
+LINK_INSTRUCTION = "加一个字段：链接"
 MODULE_KEYWORD = "科研论文"
 
 
@@ -193,6 +197,13 @@ def find_module(be: Backend) -> dict | None:
     items = (j or {}).get("items") or []
     hit = [m for m in items if MODULE_KEYWORD in str(m.get("name", "") + m.get("description", ""))]
     return hit[0] if hit else None
+
+
+def _module_manifest_keys(be: Backend, mid: str) -> set[str]:
+    _code, m = be.req("/studio/modules/%s" % mid)
+    manifest = (m or {}).get("manifest") or {}
+    return {f["key"] for f in manifest.get("schema", {}).get("fields", [])
+            if isinstance(f, dict) and isinstance(f.get("key"), str)}
 
 
 class MultiUserBackend(Backend):
@@ -639,6 +650,11 @@ def _run_browser_loop() -> int:
         ok("S8b-至少 2 个版本号", len(v_items) >= 2,
            "versions ≥ 2", json.dumps(v_items, ensure_ascii=False)[:200])
 
+        # 版本列表异步加载：等回滚按钮渲染出来再点，避免点空
+        wait_js(br, """(function(){
+          return !!document.querySelector('[data-studio-rollback="%s"]');
+        })()""" % old_ver, 15)
+
         br.ev("""(function(){
           var b = document.querySelector('[data-studio-rollback="%s"]');
           if (b) { b.click(); return true; }
@@ -681,8 +697,10 @@ def _run_browser_loop() -> int:
           SIUStudio.showVersions(%s);
           return true;
         })()""" % json.dumps(mid))
-        time.sleep(0.5)
         new_ver = cur_ver or "0.2.0"
+        wait_js(br, """(function(){
+          return !!document.querySelector('[data-studio-rollback="%s"]');
+        })()""" % new_ver, 15)
         br.ev("""(function(){
           var b = document.querySelector('[data-studio-rollback="%s"]');
           if (b) { b.click(); return true; }
@@ -710,6 +728,202 @@ def _run_browser_loop() -> int:
         ok("S9b-恢复后两条记录还在",
            any(PAPER_A in r for r in recs9) and any(PAPER_B in r for r in recs9),
            "数据仍保留", json.dumps(recs9, ensure_ascii=False)[:200])
+
+        # ---- S11 第二轮升级：新增链接字段（V2-only 遗留字段来源）----
+        # 在浏览器页面上下文内 fetch 走 revise → upgrade 两阶段（真实 Chromium
+        # 网络栈，命中隔离后端 / 随机端口 / 临时 appdir；不依赖弹窗按钮时序）。
+        keys_before_link = _module_manifest_keys(be, mid)
+
+        revise_res = br.ev("""(function(){
+          return fetch('/studio/modules/%s/revise', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({instruction: %s})
+          }).then(function(r){ return r.json().catch(function(){return {};}); });
+        })()""" % (mid, json.dumps(LINK_INSTRUCTION, ensure_ascii=False)))
+        ok("S11a-第二轮 revise 返回修订 manifest",
+           bool(revise_res) and revise_res.get("ok") is True,
+           "POST /revise 200 ok:true",
+           json.dumps(revise_res, ensure_ascii=False)[:200])
+
+        revised_manifest = (revise_res or {}).get("manifest") or {}
+        revised_keys = {f["key"] for f in
+                        revised_manifest.get("schema", {}).get("fields", [])
+                        if isinstance(f, dict)}
+        added_link_keys = sorted(revised_keys - keys_before_link)
+        ok("S11b-预览 diff 含新增链接字段", len(added_link_keys) == 1,
+           "manifest 新增恰好 1 个字段", "added=%s" % added_link_keys)
+        link_key = added_link_keys[0] if added_link_keys else ""
+
+        upgrade_res = br.ev("""(function(){
+          return fetch('/studio/modules/%s/upgrade', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({plan_token: %s, manifest: %s})
+          }).then(function(r){ return r.json().catch(function(){return {};}); });
+        })()""" % (mid, json.dumps((revise_res or {}).get("plan_token") or ""),
+                   json.dumps(revised_manifest, ensure_ascii=False)))
+        ok("S11c-第二轮升级请求成功",
+           bool(upgrade_res) and upgrade_res.get("ok") is True,
+           "POST /upgrade 200 ok:true",
+           json.dumps(upgrade_res, ensure_ascii=False)[:200])
+
+        # 等后端 manifest 出现新增字段（升级两阶段生效后再读 key 集合）
+        poll(lambda: _module_manifest_keys(be, mid) - keys_before_link, timeout=15)
+        keys_after_link = _module_manifest_keys(be, mid)
+        ok("S11c2-升级后后端字段集合含新链接字段",
+           set(added_link_keys) <= keys_after_link,
+           "GET module manifest 含 link", "keys=%s" % sorted(keys_after_link))
+
+        _code_v11, vers11 = be.req("/studio/modules/%s/versions" % mid)
+        latest_ver = (vers11 or {}).get("current") or new_ver
+
+        # 升级后刷新页面，强制 pane 拉取最新 manifest（与 S5 持久化验证同一时序）
+        br.reload(wait=4)
+        br.ev("(function(){var x=document.querySelector('[data-view=\"work\"]');if(x)x.click();return !!x;})()")
+        time.sleep(0.6)
+        click_studio_tab(br, MODULE_KEYWORD)
+        time.sleep(0.8)
+
+        if link_key:
+            link_field_back = wait_js(br, """(function(){
+              var p = document.querySelector('.siu-mod-pane[data-studio-id="%s"]');
+              return !!(p && p.querySelector('[data-studio-field="%s"]'));
+            })()""" % (mid, link_key), 15)
+            ok("S11d-升级后链接字段出现在表单", bool(link_field_back),
+               '[data-studio-field="%s"] 出现' % link_key, "")
+        else:
+            ok("S11d-升级后链接字段出现在表单", False,
+               "链接字段应出现在表单", "link_key 为空")
+
+        # ---- S12 用新字段录第三条记录（写入链接）----
+        fill_field(br, mid, "title", PAPER_C)
+        fill_field(br, mid, "venue", "MIT Press")
+        fill_field(br, mid, "status", "撰写中")
+        fill_field(br, mid, "submitted_on", "2026-12-06")
+        if link_key:
+            fill_field(br, mid, link_key, GITHUB_URL)
+        br.ev("""(function(){
+          var p = document.querySelector('.siu-mod-pane[data-studio-id="%s"]');
+          var b = p && p.querySelector('[data-studio-submit]');
+          if (b) { b.click(); return true; }
+          return false;
+        })()""" % mid)
+
+        wait_js(br, """(function(){
+          var p = document.querySelector('.siu-mod-pane[data-studio-id="%s"]');
+          if (!p) return false;
+          return p.querySelectorAll('[data-studio-records] .studio-record').length >= 3;
+        })()""" % mid, 10)
+
+        api_recs_c = (be.req("/studio/modules/%s/records" % mid)[1].get("items") or [])
+        rec_c = next((r for r in api_recs_c
+                      if r.get("data", {}).get("title") == PAPER_C), None)
+        ok("S12a-第三条记录已落库且含链接",
+           rec_c is not None and bool(link_key) and
+           rec_c["data"].get(link_key) == GITHUB_URL,
+           "GET records 中 C 记录带链接",
+           json.dumps(rec_c, ensure_ascii=False)[:200] if rec_c else "none")
+
+        # ---- S13 回滚到原始 V1（链接字段在旧 Schema 下不可见）----
+        br.ev("""(function(){
+          if (!window.SIUStudio) return false;
+          SIUStudio.showVersions(%s);
+          return true;
+        })()""" % json.dumps(mid))
+        wait_js(br, "!!document.querySelector('#siuStudioVersions')", 15)
+        # 版本列表异步加载：等回滚按钮渲染出来再点，避免点空
+        wait_js(br, """(function(){
+          return !!document.querySelector('[data-studio-rollback="%s"]');
+        })()""" % old_ver, 15)
+
+        br.ev("""(function(){
+          var b = document.querySelector('[data-studio-rollback="%s"]');
+          if (b) { b.click(); return true; }
+          return false;
+        })()""" % old_ver)
+
+        api_rolled_back = False
+        for _ in range(30):
+            _c, _v = be.req("/studio/modules/%s/versions" % mid)
+            if ((_v or {}).get("current") or "") == old_ver:
+                api_rolled_back = True
+                break
+            time.sleep(0.5)
+        ok("S13a-回滚已生效（current == 原始 V1）", api_rolled_back,
+           "GET versions current == old_ver", "old=%s" % old_ver)
+
+        if link_key:
+            link_gone_v1 = wait_js(br, """(function(){
+              var p = document.querySelector('.siu-mod-pane[data-studio-id="%s"]');
+              return !(p && p.querySelector('[data-studio-field="%s"]'));
+            })()""" % (mid, link_key), 25)
+            ok("S13b-回滚后链接字段从表单消失", bool(link_gone_v1),
+               "V1 schema 不含链接字段", "key=" + link_key)
+        else:
+            ok("S13b-回滚后链接字段从表单消失", True, "无链接字段可检查", "")
+
+        # ---- S14 V1 视角下只改标题（update_record 不得丢弃遗留链接字段）----
+        rec_c_rid = rec_c["rid"] if rec_c else ""
+        upd_res = br.ev("""(function(){
+          return fetch('/studio/modules/%s/records/%s', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({data: {title: %s}})
+          }).then(function(r){ return r.json().catch(function(){return {};}); });
+        })()""" % (mid, rec_c_rid,
+                   json.dumps(PAPER_C_TITLE2, ensure_ascii=False)))
+        ok("S14a-V1 下标题更新请求成功",
+           bool(upd_res) and upd_res.get("ok") is True,
+           "POST records/<rid> 200 ok:true",
+           json.dumps(upd_res, ensure_ascii=False)[:200])
+
+        # ---- S15 恢复到第二轮升级后的最新版本 ----
+        br.ev("""(function(){
+          if (!window.SIUStudio) return false;
+          SIUStudio.showVersions(%s);
+          return true;
+        })()""" % json.dumps(mid))
+        wait_js(br, """(function(){
+          return !!document.querySelector('[data-studio-rollback="%s"]');
+        })()""" % latest_ver, 15)
+        br.ev("""(function(){
+          var b = document.querySelector('[data-studio-rollback="%s"]');
+          if (b) { b.click(); return true; }
+          return false;
+        })()""" % latest_ver)
+
+        api_restored3 = False
+        for _ in range(30):
+            _c, _v = be.req("/studio/modules/%s/versions" % mid)
+            if ((_v or {}).get("current") or "") == latest_ver:
+                api_restored3 = True
+                break
+            time.sleep(0.5)
+        ok("S15a-恢复已生效（current == 最新版本）", api_restored3,
+           "GET versions current == latest", "latest=%s" % latest_ver)
+
+        # ---- S16 交叉验证：遗留链接仍在，标题更新保留 ----
+        api_recs_c2 = (be.req("/studio/modules/%s/records" % mid)[1].get("items") or [])
+        rec_c2 = next((r for r in api_recs_c2
+                       if r.get("data", {}).get("title") == PAPER_C_TITLE2), None)
+        ok("S16a-恢复后 C 记录标题为更新后的值", rec_c2 is not None,
+           "GET records 含改标题后的 C", "")
+        ok("S16b-遗留链接字段未被回滚期更新丢弃",
+           rec_c2 is not None and bool(link_key) and
+           rec_c2["data"].get(link_key) == GITHUB_URL,
+           "C 记录 data 仍带链接",
+           json.dumps(rec_c2, ensure_ascii=False)[:200] if rec_c2 else "none")
+
+        recs_dom = wait_js(br, """(function(){
+          var rs = Array.prototype.slice.call(
+            document.querySelectorAll('[data-studio-records] .studio-record'))
+            .map(function(r){ return r.textContent || ''; });
+          return rs.some(function(t){ return t.indexOf(%s) >= 0; }) ? rs : [];
+        })()""" % json.dumps(PAPER_C_TITLE2, ensure_ascii=False), 15)
+        ok("S16c-页面列表显示改标题后的 C",
+           any(PAPER_C_TITLE2 in r for r in (recs_dom or [])),
+           ".studio-record 含新标题", json.dumps(recs_dom, ensure_ascii=False)[:200])
 
         # ---- S10 接口级交叉验证 ----
         _code_m, mods = be.req("/studio/modules")
