@@ -26,12 +26,22 @@ try:  # 生成线并行开发，缺了也不影响已有功能
 except Exception:  # noqa: BLE001
     studio_nl = None
 
+try:  # 权限策略层（显式授权）；缺失时退回"存储层 uid 隔离"的旧行为
+    from . import permissions as studio_perms
+except Exception:  # noqa: BLE001
+    studio_perms = None
+
 VERSION = "2.3.0"
 PREFIX = "/studio"
 PLAN_TTL = 600  # 秒
 
 ROOT = Path(__file__).resolve().parent.parent
-UI_JS_PATH = ROOT / "studio_ui.js"
+# 静态前端资源：契约 §2 第 16 行。入口在仓库根，渲染层与安装层在 studio_ui/ 下。
+_STATIC_JS = {
+    "/studio/ui.js": ROOT / "studio_ui.js",
+    "/studio/render.js": ROOT / "studio_ui" / "render.js",
+    "/studio/install.js": ROOT / "studio_ui" / "install.js",
+}
 
 _PLANS: dict[str, dict] = {}
 _PLANS_LOCK = threading.Lock()
@@ -114,6 +124,38 @@ def _manifest_error(handler, exc: ManifestError):
                 code="manifest_invalid", errors=list(getattr(exc, "errors", []) or []))
 
 
+def _declaration_problems(manifest: dict) -> list:
+    """安装前的权限声明体检（权限层缺失时视为通过）。"""
+    if studio_perms is None:
+        return []
+    try:
+        return list(studio_perms.check_declaration(manifest) or [])
+    except Exception:  # noqa: BLE001 fail-closed：体检崩了就按拒绝处理
+        return ["权限声明无法校验"]
+
+
+def _deny(handler, exc) -> bool:
+    """把权限层的拒绝翻译成 HTTP：只读模块 403，其余一概 404（不泄露存在性）。"""
+    reason = str(getattr(exc, "reason", "") or "")
+    if reason == "write_disabled":
+        return _bad(handler, 403, "这个模块声明为只读，不能写入",
+                    code="permission_denied")
+    return _bad(handler, 404, "模块不存在", code="not_found")
+
+
+def _allow_write(handler, uid: str, module: dict | None) -> bool:
+    """写操作前的显式授权；返回 False 表示已写出错误响应。"""
+    if studio_perms is None or not module:
+        return True
+    try:
+        studio_perms.require_write(uid, str(module.get("user_id") or uid),
+                                   module.get("manifest"))
+        return True
+    except Exception as exc:  # noqa: BLE001 一律 fail-closed
+        _deny(handler, exc)
+        return False
+
+
 def _checks(manifest: dict) -> list[dict]:
     """安装预览里给人看的检查项（不是校验器本身，校验已经抛错了）。"""
     fields = manifest.get("schema", {}).get("fields", [])
@@ -133,7 +175,7 @@ def _summary(module: dict) -> dict:
     if not isinstance(module, dict):
         return {}
     return {k: module.get(k) for k in
-            ("id", "name", "version", "board", "kind", "description",
+            ("id", "name", "icon", "version", "board", "kind", "description",
              "active", "created_at", "updated_at", "record_count")}
 
 
@@ -153,11 +195,14 @@ def _resolve_manifest(payload: dict) -> dict:
 
 # ---------------------------------------------------------------- 文件服务
 
-def _serve_ui_js(handler) -> bool:
+def _serve_ui_js(handler, name: str) -> bool:
+    path = _STATIC_JS.get(name)
     try:
-        data = UI_JS_PATH.read_bytes()
+        data = path.read_bytes() if path else None
     except OSError:
-        handler._json(404, {"ok": False, "error": "studio_ui.js 不存在", "code": "not_found"})
+        data = None
+    if data is None:
+        handler._json(404, {"ok": False, "error": "前端资源不存在", "code": "not_found"})
         return True
     handler.send_response(200)
     handler._cors()
@@ -177,8 +222,8 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
         return False
     method = (method or "GET").upper()
 
-    if path == "/studio/ui.js":
-        return _serve_ui_js(handler)
+    if path in _STATIC_JS:
+        return _serve_ui_js(handler, path)
 
     if not uid:
         return _bad(handler, 401, "请先登录", code="unauthorized")
@@ -209,6 +254,10 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 manifest = _resolve_manifest(payload)
             except ManifestError as exc:
                 return _manifest_error(handler, exc)
+            problems = _declaration_problems(manifest)
+            if problems:
+                return _bad(handler, 400, "模块申请的权限超出允许范围",
+                            code="install_rejected", errors=problems)
             token = _issue_plan(uid, "install", manifest)
             handler._json(200, {"ok": True, "manifest": manifest,
                                 "checks": _checks(manifest), "plan_token": token})
@@ -223,6 +272,10 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 manifest = validate_manifest(payload.get("manifest") or {})
             except ManifestError as exc:
                 return _manifest_error(handler, exc)
+            problems = _declaration_problems(manifest)
+            if problems:
+                return _bad(handler, 400, "模块申请的权限超出允许范围",
+                            code="install_rejected", errors=problems)
             if not _consume_plan(uid, "install", payload.get("plan_token"), manifest):
                 return _bad(handler, 400, "预览已过期，请重新预览再安装", code="plan_required")
             try:
@@ -267,6 +320,11 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                     payload, err = handler._json_body()
                     if err:
                         return _bad(handler, 400, err, code="bad_request")
+                    module = store.get_module(uid, mid)
+                    if not module:
+                        return _bad(handler, 404, "模块不存在", code="not_found")
+                    if not _allow_write(handler, uid, module):
+                        return True
                     try:
                         record = store.create_record(uid, mid, payload.get("data") or {})
                     except ManifestError as exc:
@@ -284,6 +342,11 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                         payload, err = handler._json_body()
                         if err:
                             return _bad(handler, 400, err, code="bad_request")
+                        module = store.get_module(uid, mid)
+                        if not module:
+                            return _bad(handler, 404, "模块不存在", code="not_found")
+                        if not _allow_write(handler, uid, module):
+                            return True
                         try:
                             record = store.update_record(uid, mid, rid, payload.get("data") or {})
                         except ManifestError as exc:
@@ -295,6 +358,11 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                         handler._json(200, {"ok": True, "record": record})
                         return True
                     if len(tail) == 3 and tail[2] == "delete" and method == "POST":
+                        module = store.get_module(uid, mid)
+                        if not module:
+                            return _bad(handler, 404, "模块不存在", code="not_found")
+                        if not _allow_write(handler, uid, module):
+                            return True
                         ok = store.delete_record(uid, mid, rid)
                         if not ok:
                             return _bad(handler, 404, "记录不存在", code="not_found")
@@ -335,6 +403,11 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                     return _manifest_error(handler, exc)
                 if not _consume_plan(uid, "upgrade", payload.get("plan_token"), new, mid):
                     return _bad(handler, 400, "预览已过期，请重新预览再升级", code="plan_required")
+                current = store.get_module(uid, mid)
+                if not current:
+                    return _bad(handler, 404, "模块不存在", code="not_found")
+                if not _allow_write(handler, uid, current):
+                    return True
                 module = store.update_module(uid, mid, new)
                 if not module:
                     return _bad(handler, 404, "模块不存在", code="not_found")
@@ -355,6 +428,11 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 if err:
                     return _bad(handler, 400, err, code="bad_request")
                 version = str(payload.get("version") or "").strip()
+                current = store.get_module(uid, mid)
+                if not current:
+                    return _bad(handler, 404, "模块不存在", code="not_found")
+                if not _allow_write(handler, uid, current):
+                    return True
                 module = store.rollback(uid, mid, version)
                 if not module:
                     return _bad(handler, 404, "该版本不存在", code="not_found")
@@ -368,6 +446,11 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 payload, err = handler._json_body()
                 if err:
                     return _bad(handler, 400, err, code="bad_request")
+                current = store.get_module(uid, mid)
+                if not current:
+                    return _bad(handler, 404, "模块不存在", code="not_found")
+                if not _allow_write(handler, uid, current):
+                    return True
                 module = store.set_active(uid, mid, bool(payload.get("active")))
                 if not module:
                     return _bad(handler, 404, "模块不存在", code="not_found")
@@ -379,6 +462,11 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 payload, err = handler._json_body()
                 if err:
                     return _bad(handler, 400, err, code="bad_request")
+                current = store.get_module(uid, mid)
+                if not current:
+                    return _bad(handler, 404, "模块不存在", code="not_found")
+                if not _allow_write(handler, uid, current):
+                    return True
                 ok = store.delete_module(uid, mid, purge_data=bool(payload.get("purge_data")))
                 if not ok:
                     return _bad(handler, 404, "模块不存在", code="not_found")
