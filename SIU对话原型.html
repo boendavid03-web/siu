@@ -222,6 +222,10 @@
     .avatar { width: 31px; height: 31px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-family: var(--serif); font-size: 13px; }
     .local-card strong { display: block; font-size: 12px; font-weight: 500; }
     .local-card small { color: var(--muted); font-size: 10px; display: flex; align-items: center; gap: 4px; }
+    /* 演示模式常驻角标：醒目、不可关闭，明确区别于真实数据 */
+    .demo-badge { display: flex; align-items: center; gap: 7px; margin: 0 9px 12px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px dashed var(--accent); color: var(--accent); font-size: 11px; font-weight: 600; letter-spacing: .2px; line-height: 1.35; }
+    .demo-badge .demo-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+    .demo-badge small { color: var(--muted); font-weight: 400; }
     .online-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--sage); display: inline-block; }
     .sidebar-backdrop { display: none; }
 
@@ -1549,7 +1553,7 @@ h1, h2, h3, p, strong, small, li,
         const prev = sw.dataset.on === '1';
         const next = !prev;
         sw.dataset.busy = '1';
-        fetch(ENDPOINT + '/autostart', {
+        fetch(window.ENDPOINT + '/autostart', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: next })
         }).then(function (r) { return r.json(); }).then(function (j) {
@@ -1559,7 +1563,7 @@ h1, h2, h3, p, strong, small, li,
         }).catch(function () { paint(prev); toast('本地服务没在运行'); })
           .finally(function () { delete sw.dataset.busy; });
       });
-      fetch(ENDPOINT + '/autostart').then(function (r) { return r.json(); }).then(function (j) {
+      fetch(window.ENDPOINT + '/autostart').then(function (r) { return r.json(); }).then(function (j) {
         if (!j) return;
         if (j.supported === false) {
           sw.disabled = true; sw.title = '仅 Windows 支持'; paint(false);
@@ -3262,6 +3266,9 @@ h1, h2, h3, p, strong, small, li,
   // 同源访问：优先 location.origin（Tailscale HTTPS / 本机 8787 都走相对同源）；
   // 仅在 file:// 等无 origin 的兜底场景下回环本机代理。
   const ENDPOINT = (location.origin && location.origin !== 'null') ? location.origin : 'http://127.0.0.1:8787';
+  window.ENDPOINT = ENDPOINT;
+  // 演示模式状态（由 /demo/status 回填）：正常模式 on=false，不展示角标、不弹退出入口。
+  const DEMO = { on: false, badge: '', dataRoot: '', seeded: false };
   const TYPING = '<div class="typing"><i></i><i></i><i></i></div>';
   const histories = {};          // threadId -> [{role, content}]
   let liveBusy = false;          // 同一时间只跑一条回复，省额度也防串流
@@ -5696,6 +5703,10 @@ h1, h2, h3, p, strong, small, li,
     const themeNow = siuThemePref() === 'auto'
       ? ('跟随系统（当前' + (siuSystemDark() ? '深色' : '浅色') + '）')
       : (siuThemePref() === 'dark' ? '深色' : '浅色');
+    const dkPreset = MODEL_PROVIDERS.deepseek || MODEL_PROVIDERS.custom;
+    const dkOpts = Object.keys(MODEL_PROVIDERS).map(function (k) {
+      return '<option value="' + k + '"' + (k === 'deepseek' ? ' selected' : '') + '>' + escapeHtml(MODEL_PROVIDERS[k].label) + '</option>';
+    }).join('');
     openModal('设置', '' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>外观</strong><small>主题：' + themeNow + '。跟随系统会随 Windows 深浅色自动切换</small></div>' +
       '<div class="siu-seg">' + seg('theme', 'light', '浅色') + seg('theme', 'dark', '深色') + seg('theme', 'auto', '跟随') + '</div></div>' +
@@ -5724,6 +5735,20 @@ h1, h2, h3, p, strong, small, li,
       '<div class="siu-settings-row" style="padding-top:0"><div class="sr-main"><small id="siuAutostartTarget" style="color:var(--muted)"></small></div></div>' +
       '<div class="siu-settings-row"><div class="sr-main"><strong>新手引导</strong><small>重新回答一遍初始问题，更新你的档案</small></div>' +
       '<button class="soft-button" data-ui-onboard="1">重新开始</button></div>' +
+      (DEMO.on ? '<div class="siu-settings-row"><div class="sr-main"><strong>演示模式</strong><small>评委演示：数据全部在本机临时目录，不触碰真实数据；退出后按正常方式重启即可</small></div>' +
+      '<button class="soft-button" id="demoExitBtn">退出演示模式</button></div>' +
+      '<div class="siu-settings-row" style="flex-direction:column;align-items:stretch;gap:6px;border-top:1px dashed var(--border);padding-top:10px">' +
+      '<div class="sr-main"><strong>接入真实模型（可选）</strong><small>只保存模型配置到 settings.json，不写入任何聊天 / 记忆 / 任务等真实数据；保存后关掉本窗口、双击 启动SIU对话.bat 即进入完整模式</small></div>' +
+      '<div class="siu-settings-row"><div class="sr-main"><strong>提供商</strong></div>' +
+      '<select id="dkProvider" class="siu-ob-input" style="width:190px">' + dkOpts + '</select></div>' +
+      '<div class="siu-settings-row"><div class="sr-main"><strong>Base URL</strong><small>选填，留空用默认</small></div>' +
+      '<input id="dkBaseUrl" class="siu-ob-input" style="width:220px" value="' + escapeHtml(dkPreset.base_url) + '"></div>' +
+      '<div class="siu-settings-row"><div class="sr-main"><strong>模型</strong><small>选填，留空用默认</small></div>' +
+      '<input id="dkModel" class="siu-ob-input" style="width:220px" value="' + escapeHtml(dkPreset.model) + '"></div>' +
+      '<div class="siu-settings-row"><div class="sr-main"><strong>API Key</strong><small>选填；DPAPI 加密写入本机 settings.json</small></div>' +
+      '<input id="dkKey" type="password" class="siu-ob-input" style="width:220px" placeholder="粘贴 API key" autocomplete="off"></div>' +
+      '<div style="text-align:right"><button class="soft-button primary" id="demoSaveKeyBtn">保存并进入完整模式</button></div>' +
+      '</div>' : '') +
       '<div class="siu-settings-row"><div class="sr-main"><strong>本地数据</strong><small>对话、任务、记忆都在本机 siu_state.json</small></div>' +
       '<button class="soft-button" data-ui-export="1">导出 JSON</button></div>' +
       '<p style="font-size:11px;color:var(--muted);margin:12px 0 0">模型密钥只存在本机 settings.json；页面不会上传文件或读取外部账号。</p>', false);
@@ -5748,6 +5773,17 @@ h1, h2, h3, p, strong, small, li,
     if (ex) ex.addEventListener('click', exportLocalData);
     const ob = document.querySelector('[data-ui-onboard]');
     if (ob) ob.addEventListener('click', function () { openOnboarding(0); });
+    const demoExit = document.getElementById('demoExitBtn');
+    if (demoExit) demoExit.addEventListener('click', exitDemoMode);
+    const dkSave = document.getElementById('demoSaveKeyBtn');
+    if (dkSave) dkSave.addEventListener('click', saveDemoKey);
+    const dkProv = document.getElementById('dkProvider');
+    if (dkProv) dkProv.addEventListener('change', function () {
+      const pv = MODEL_PROVIDERS[dkProv.value] || MODEL_PROVIDERS.custom;
+      const dbu = document.getElementById('dkBaseUrl'), dmd = document.getElementById('dkModel');
+      if (dbu) dbu.value = pv.base_url;
+      if (dmd) dmd.value = pv.model;
+    });
     const pn = document.querySelector('[data-ui-persona]');
     if (pn) pn.addEventListener('click', openPersonaPanel);
     const keyBtn = document.querySelector('[data-ui-key]');
@@ -7172,6 +7208,89 @@ h1, h2, h3, p, strong, small, li,
     if (av) av.textContent = name.slice(0, 1);
   }
 
+  /* ---------------- 演示模式：角标 / 种子导入 / 退出 ---------------- */
+  function renderDemoBadge() {
+    if (!DEMO.on) return;
+    const sidebar = document.getElementById('sidebar');
+    if (!sidebar || document.getElementById('demoBadge')) return;
+    const el = document.createElement('div');
+    el.id = 'demoBadge';
+    el.className = 'demo-badge';
+    el.innerHTML = '<span class="demo-dot"></span><span>' + escapeHtml(DEMO.badge || '演示模式 · 合成数据') + '</span><small>本机临时数据</small>';
+    const brand = sidebar.querySelector('.brand');
+    if (brand && brand.parentNode) sidebar.insertBefore(el, brand.nextSibling);
+    document.body.classList.add('demo-mode');
+  }
+
+  function ensureDemoSeed() {
+    if (DEMO.seeded) return Promise.resolve();
+    return fetch(ENDPOINT + '/demo/seed', { method: 'POST' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!(j && j.ok)) return;
+        DEMO.seeded = true;
+        // 种子写入后重新拉一次状态与记忆镜像，任务 / 课表 / 复盘 / 记忆直接可见
+        return fetch(ENDPOINT + '/state').then(function (r) { return r.json(); }).then(function (st) {
+          applyPersist(st || {});
+          try { localStorage.setItem(LS_KEY, JSON.stringify(st || {})); } catch (e) { /* 忽略 */ }
+        }).then(function () { if (typeof syncMemoryMirror === 'function') syncMemoryMirror(); });
+      }).catch(function () { /* 演示种子失败不阻塞页面 */ });
+  }
+
+  function loadDemoStatus() {
+    return fetch(ENDPOINT + '/demo/status')
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.ok) {
+          DEMO.on = !!j.demo;
+          DEMO.badge = j.badge || '';
+          DEMO.dataRoot = j.data_root || '';
+          DEMO.seeded = !!j.seeded;
+        }
+        if (DEMO.on) { renderDemoBadge(); ensureDemoSeed(); }
+      }).catch(function () { /* 非演示模式下接口 404 也静默 */ });
+  }
+
+  function exitDemoMode() {
+    fetch(ENDPOINT + '/demo/exit', { method: 'POST' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.ok) {
+          openModal('退出演示模式',
+            '<p style="font-size:13px;line-height:1.7">演示期间写入的只是本机临时目录里的合成数据，<strong>你的真实数据没有被触碰</strong>。</p>' +
+            '<p style="font-size:13px;line-height:1.7;margin-top:8px">关闭本窗口后，双击 <strong>启动SIU对话.bat</strong> 即可回到正常模式。</p>', false);
+        } else {
+          toast((j && j.error) || '当前不在演示模式');
+        }
+      }).catch(function () { toast('本地服务没在运行'); });
+  }
+
+  function saveDemoKey() {
+    var body = {};
+    var k = document.getElementById('dkKey');
+    var p = document.getElementById('dkProvider');
+    var bu = document.getElementById('dkBaseUrl');
+    var md = document.getElementById('dkModel');
+    if (p && p.value) body.provider = p.value;
+    if (bu && bu.value.trim()) body.base_url = bu.value.trim();
+    if (md && md.value.trim()) body.model = md.value.trim();
+    if (k && k.value.trim()) body.api_key = k.value.trim();
+    var btn = document.getElementById('demoSaveKeyBtn');
+    if (btn) btn.disabled = true;
+    fetch(ENDPOINT + '/demo/save-key', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok) {
+        openModal('已保存模型配置',
+          '<p style="font-size:13px;line-height:1.7">模型配置已写入本机 <strong>settings.json</strong>；演示期间未写入任何聊天、记忆、任务等真实数据。</p>' +
+          '<p style="font-size:13px;line-height:1.7;margin-top:8px">关闭本窗口后，双击 <strong>启动SIU对话.bat</strong> 即进入完整模式。</p>', false);
+      } else {
+        toast((j && j.error) || '保存失败');
+      }
+    }).catch(function () { toast('本地服务没在运行'); })
+      .finally(function () { if (btn) btn.disabled = false; });
+  }
+
   window.siuSwitchAccount = function () {
     if (singleUser) return; // 单用户本机模式：无登出/切换账号概念，直接忽略
     try { fetch(ENDPOINT + '/auth/logout', { method: 'POST' }).catch(function () {}); } catch (e) { /* 忽略 */ }
@@ -7309,6 +7428,7 @@ h1, h2, h3, p, strong, small, li,
   }
 
   function openOnboarding(step) {
+    if (DEMO.on) { toast('演示模式使用内置演示档案，无需重新引导'); return; }
     if (step !== 3 && obRainTimer) { clearInterval(obRainTimer); obRainTimer = null; }
     obStep = step == null ? 0 : step;
     const total = 11;
@@ -7643,6 +7763,11 @@ h1, h2, h3, p, strong, small, li,
   }
 
   function maybeOnboard() {
+    // 演示模式：跳过整套引导（含填密钥第一步），直接用内置演示档案
+    if (DEMO.on) {
+      try { localStorage.setItem(OB_KEY, JSON.stringify({ done: true, ts: Date.now(), demo: true })); } catch (e) { /* 忽略 */ }
+      return;
+    }
     let flag = null;
     try { flag = JSON.parse(localStorage.getItem(OB_KEY) || 'null'); } catch (e) { /* 忽略 */ }
     if (flag && flag.done) return;
@@ -9351,10 +9476,11 @@ h1, h2, h3, p, strong, small, li,
         if (localRaw) { try { applyPersist(JSON.parse(localRaw)); } catch (e) { /* 忽略 */ } }
       })
       .finally(function () { if (!unauthorized) { setTimeout(maybeOnboard, 1200); syncMemoryMirror(); } });
+    loadDemoStatus();
     fetch(ENDPOINT + '/health')
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        if (!j.key_configured) toast('本地代理未找到 DeepSeek 密钥，请检查本机配置');
+        if (!DEMO.on && !j.key_configured) toast('本地代理未找到 DeepSeek 密钥，请检查本机配置');
       })
       .catch(function () {
         toast('本地对话服务未启动：请先打开 SIU 桌面版（托盘）');
@@ -10744,6 +10870,7 @@ h1, h2, h3, p, strong, small, li,
       getHistories: function () { return JSON.parse(JSON.stringify(histories)); },
       getAckPending: function () { return loadJsonArr(PUSH_ACK_KEY); },
       openKeyDialog: openKeyDialog,
+      openSettings: openSettingsPanel,
       // 2.1 新增只读/触发钩子（供自动化验收，不改变产品行为）
       getPrivacy: function () { return JSON.parse(JSON.stringify(privacyPrefs)); },
       getPrivacyServer: function () { return JSON.parse(JSON.stringify(privacyServer)); },

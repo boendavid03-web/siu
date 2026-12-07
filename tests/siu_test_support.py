@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 COPY_FILES = (
     "siu_deepseek_proxy.py", "siu_markers.py", "siu_privacy.py",
     "siu_privacy_settings.py", "siu_user_model.py", "siu_proactive.py",
+    "siu_demo.py", "siu_demo_seed.py",
     "SIU对话原型.html", "personas.json",
 )
 COPY_DIRS = ("siu_memory", "siu_context", "siu_understanding", "siu_agent", "alpha_ui",

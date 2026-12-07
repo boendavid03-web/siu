@@ -40,6 +40,12 @@ from pathlib import Path
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("SIU_PROXY_PORT", "8787"))
 
+# 评委演示模式（SIU_DEMO=1）：早期加载，后续所有路径常量据此重定向到临时目录。
+from siu_demo import DemoContext  # noqa: E402
+import siu_demo_seed as _demo_seed  # noqa: E402
+
+DEMO = DemoContext.load()
+
 # 模型输出标记校验器（Phase 0 安全修复）。缺失时后端仍可启动，但标记相关接口返回不可用。
 try:
     from siu_markers import parse_markers as _parse_markers
@@ -64,18 +70,27 @@ try:
 except Exception:  # noqa: BLE001
     PrivacySettingsStore = None
 
-STATE_PATH = Path(__file__).resolve().parent / "siu_state.json"
-AUTH_PATH = Path(__file__).resolve().parent / "siu_auth.json"
-INVITES_PATH = Path(__file__).resolve().parent / "siu_invites.json"
-USER_STATE_DIR = Path(__file__).resolve().parent / "user_states"
-ACCESS_PATH = Path(__file__).resolve().parent / "siu_file_access.json"
-SETTINGS_PATH = Path(__file__).resolve().parent / "settings.json"
-PUSH_QUEUE_PATH = Path(__file__).resolve().parent / "pushes_queue.json"
-ORGANIZE_PATH = Path(__file__).resolve().parent / "siu_organize.json"
-ORGANIZE_LOG_PATH = Path(__file__).resolve().parent / "siu_organize_log.jsonl"
-ORGANIZE_LAST_PATH = Path(__file__).resolve().parent / "siu_organize_last.json"
-ORGANIZE_SEEN_PATH = Path(__file__).resolve().parent / "siu_organize_seen.json"
-AVATAR_DIR = Path(__file__).resolve().parent / "avatars"
+def _runtime_path(name: str) -> Path:
+    """演示模式下所有可写数据文件落到临时根目录；正常模式仍在脚本目录。"""
+    if DEMO.on:
+        return DEMO.path(name)
+    return Path(__file__).resolve().parent / name
+
+
+STATE_PATH = _runtime_path("siu_state.json")
+AUTH_PATH = _runtime_path("siu_auth.json")
+INVITES_PATH = _runtime_path("siu_invites.json")
+USER_STATE_DIR = _runtime_path("user_states")
+ACCESS_PATH = _runtime_path("siu_file_access.json")
+SETTINGS_PATH = _runtime_path("settings.json")
+# 演示模式下唯一允许回写的真实文件：模型配置项（不含任何聊天 / 记忆 / 任务数据）。
+REAL_SETTINGS_PATH = Path(__file__).resolve().parent / "settings.json"
+PUSH_QUEUE_PATH = _runtime_path("pushes_queue.json")
+ORGANIZE_PATH = _runtime_path("siu_organize.json")
+ORGANIZE_LOG_PATH = _runtime_path("siu_organize_log.jsonl")
+ORGANIZE_LAST_PATH = _runtime_path("siu_organize_last.json")
+ORGANIZE_SEEN_PATH = _runtime_path("siu_organize_seen.json")
+AVATAR_DIR = _runtime_path("avatars")
 PROTOTYPE_HTML = Path(__file__).resolve().parent / "SIU对话原型.html"
 # PWA 静态资产（manifest / service worker / 图标），仅做白名单只读服务
 _PWA_MANIFEST_PATH = Path(__file__).resolve().parent / "manifest.webmanifest"
@@ -110,7 +125,7 @@ def _acquire_instance_mutex() -> bool:
 
 
 ORG_LOCK = threading.RLock()
-RAIN_PATH = Path(__file__).resolve().parent / "siu_rain.json"
+RAIN_PATH = _runtime_path("siu_rain.json")
 RAIN_LOCK = threading.RLock()
 RAIN_QR = {"status": "idle", "qr": "", "message": "", "user": "", "started": 0.0}
 RAIN_SYNCING = {"on": False}
@@ -248,6 +263,8 @@ def _single_user_mode() -> bool:
     SIU_SINGLE_USER 默认 "1"；设为 0/false/off/no 即恢复原来的登录/注册/邀请码流程。
     只旁路登录门，不删除任何 auth 代码、不改写 siu_auth.json。
     """
+    if DEMO.on:
+        return True  # 演示模式强制单用户，不走登录 / 注册 / 邀请码
     raw = str(os.environ.get("SIU_SINGLE_USER", "1")).strip().lower()
     return raw not in ("0", "false", "off", "no", "")
 
@@ -359,12 +376,12 @@ def _claim_legacy_state(user_id: str) -> None:
         pass
 
 
-def _write_settings_json(cur: dict) -> bool:
+def _write_settings_json(cur: dict, path: Path = SETTINGS_PATH) -> bool:
     """settings.json 原子写：tmp 文件 + os.replace，保留 2 空格缩进。"""
-    tmp = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".tmp-" + uuid.uuid4().hex[:8])
+    tmp = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex[:8])
     try:
         tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, SETTINGS_PATH)
+        os.replace(tmp, path)
         return True
     except OSError:
         try:
@@ -530,7 +547,7 @@ def _scrub_message_content(content, texts: list):
     return content
 
 
-TRAY_ALIVE_PATH = Path(__file__).resolve().parent / "siu_tray.alive"
+TRAY_ALIVE_PATH = _runtime_path("siu_tray.alive")
 APP_URL = "http://127.0.0.1:%s/" % PORT
 
 
@@ -881,7 +898,10 @@ def authorized_roots() -> list:
         data = json.loads(ACCESS_PATH.read_text(encoding="utf-8"))
         roots = data.get("roots") or []
     except (OSError, json.JSONDecodeError):
-        roots = [str(Path(__file__).resolve().parent)]
+        if DEMO.on:
+            roots = [str(DEMO.root)] if DEMO.root else []
+        else:
+            roots = [str(Path(__file__).resolve().parent)]
         try:
             ACCESS_PATH.write_text(json.dumps({"roots": roots}, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
@@ -962,10 +982,10 @@ def execute_file_tool(name: str, args: dict) -> str:
         return "文件 %s 解析失败：%s" % (path.name, r["error"])
     return "未知工具：" + name
 
-# 密钥来源（按优先级）：环境变量 > 本目录 settings.json > 本机既有配置
+# 密钥来源（按优先级）：环境变量 > 本目录 settings.json
+# 不再回退到开发机 / 其他目录的既有配置，避免越界读到别人的本机凭据。
 KEY_SOURCES = [
     Path(__file__).resolve().parent / "settings.json",
-    Path(os.path.expandvars(r"%USERPROFILE%\Desktop\SIU-lines\lineA-independent\data\settings.json")),
 ]
 
 # 首批只支持 OpenAI 兼容协议；自定义项由用户自己填 base_url 与 model
@@ -1085,7 +1105,9 @@ def load_config() -> dict:
     cfg = {"provider": "deepseek", "api_key": "", "base_url": preset["base_url"],
            "model": preset["model"], "vision": preset["vision"], "key_source": ""}
     declared = {"provider": "", "base_url": "", "model": ""}
-    for path in KEY_SOURCES:
+    # 演示模式只认临时目录里的 settings.json，绝不读取本机既有配置
+    key_sources = [SETTINGS_PATH] if DEMO.on else KEY_SOURCES
+    for path in key_sources:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -1112,20 +1134,12 @@ def load_config() -> dict:
     cfg["base_url"] = declared["base_url"] or pv["base_url"]
     cfg["model"] = declared["model"] or pv["model"]
     cfg["vision"] = bool(pv.get("vision", True))
-    # 旧项目的 Key 只属于 DeepSeek；切到别家时不能拿它顶替
-    if cfg["provider"] != "deepseek" and cfg["key_source"]:
-        try:
-            if Path(cfg["key_source"]).resolve() == KEY_SOURCES[1].resolve():
-                cfg["api_key"] = ""
-                cfg["key_source"] = ""
-        except OSError:
-            pass
     if cfg["provider"] == "deepseek" and cfg["model"] == "deepseek-chat":
         cfg["model"] = "deepseek-flash"
 
     # 凭据绑定一致性：本地 settings 记录了绑定时的 provider/origin；
     # 手改 settings 换了地址/提供商时，旧 key 视为不可用，绝不拿去请求新地址。
-    local_stored = _read_json(KEY_SOURCES[0], {})
+    local_stored = _read_json(SETTINGS_PATH, {})
     if isinstance(local_stored, dict) and cfg["api_key"]:
         bound_ok, bind_reason = _binding_matches(local_stored, cfg["provider"], cfg["base_url"])
         if not bound_ok:
@@ -1142,6 +1156,13 @@ def load_config() -> dict:
         cfg["base_url"] = os.environ["SIU_LLM_BASE_URL"]
     if os.environ.get("SIU_LLM_MODEL"):
         cfg["model"] = os.environ["SIU_LLM_MODEL"]
+    if DEMO.on:
+        # 演示模式强制走进程内假模型：无 Key、不联网、不读真实配置
+        cfg["provider"] = "ollama"
+        cfg["base_url"] = DEMO.fake_base_url
+        cfg["model"] = "demo-model"
+        cfg["api_key"] = "demo-key"
+        cfg["key_source"] = ""
     cfg["key_configured"] = bool(cfg["api_key"])
     return cfg
 
@@ -1332,7 +1353,7 @@ def multi_rule(n):
 
 # ---------- 人格风格 V2（规则版，不调 LLM） ----------
 PERSONAS_V2_PATH = Path(__file__).resolve().parent / "personas.json"
-PERSONA_STATE_PATH = Path(__file__).resolve().parent / "siu_persona.json"
+PERSONA_STATE_PATH = _runtime_path("siu_persona.json")
 
 PERSONA_SCENE_DEFAULT = {
     "casual": 0.5, "learning": 0.6, "planning": 0.55, "decision": 0.5,
@@ -3603,6 +3624,31 @@ def _studio_handle(handler, path: str, method: str) -> bool:
         return True
 
 
+# ---------- 演示模式：状态 / 种子数据 ----------
+def _demo_seed_run(uid: str) -> dict:
+    """把演示种子写进演示临时库；幂等。返回契约计数。"""
+    state_path = _user_state_path(uid)
+    try:
+        mem = _memory_store(uid)
+    except Exception:  # noqa: BLE001 - 记忆包缺失时降级为 0 条
+        mem = None
+    try:
+        from siu_studio.routes import get_store
+        studio = get_store()
+    except Exception:  # noqa: BLE001
+        studio = None
+    counts = _demo_seed.run_seed(
+        uid, state_path=state_path, memory_store=mem, studio_store=studio)
+    if DEMO.on:
+        try:
+            DEMO.seeded_marker().write_text(
+                json.dumps({"seeded": True, "counts": counts, "at": time.time()},
+                           ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+    return counts
+
+
 def _first_account_id() -> str:
     """兼容单账号历史数据：无 user_id 的旧推送/旧记录归属第一个本地账号。"""
     with AUTH_LOCK:
@@ -3616,7 +3662,7 @@ def _account_ids() -> list:
 
 
 # ---------- 2.0 认知层存储：每个账号一个独立 SQLite 文件（本地、可整体删除/导出） ----------
-USER_DATA_DIR = Path(__file__).resolve().parent / "user_memory"
+USER_DATA_DIR = _runtime_path("user_memory")
 _STORES = {}
 _STORES_LOCK = threading.RLock()
 
@@ -3966,6 +4012,97 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # ---------- 演示模式 HTTP 契约 ----------
+    def _demo_status(self):
+        self._json(200, DEMO.status_payload(DEMO.is_seeded()))
+
+    def _demo_seed(self):
+        if not DEMO.on:
+            self._json(400, {"ok": False, "code": "not_in_demo"})
+            return
+        user = _session_user(self.headers) or {}
+        uid = str(user.get("id") or "u_local")
+        counts = _demo_seed_run(uid)
+        self._json(200, {"ok": True, "counts": counts})
+
+    def _demo_exit(self):
+        if not DEMO.on:
+            self._json(400, {"ok": False, "code": "not_in_demo"})
+            return
+        # 演示模式全程只读写临时目录，真实数据未被触碰；正常模式由正常启动入口恢复。
+        self._json(200, {"ok": True, "next": "restart_normal"})
+
+    def _demo_save_key(self):
+        """演示模式唯一允许回写真实文件的入口：只把模型配置写进真实 settings.json。
+
+        不写聊天 / 记忆 / 任务 / 课表等任何业务数据；保存后需重启进程才进入完整模式。
+        """
+        if not DEMO.on:
+            self._json(400, {"ok": False, "code": "not_in_demo"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length > 64 * 1024:
+                raise ValueError("config too large")
+            data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            assert isinstance(data, dict)
+        except (ValueError, AssertionError, json.JSONDecodeError):
+            self._json(400, {"ok": False, "error": "body 应为 JSON 对象"})
+            return
+        prov = str(data.get("provider") or "").lower()
+        if prov and prov not in PROVIDERS:
+            self._json(400, {"ok": False, "error": "未知提供商：" + prov[:40]})
+            return
+        base_url = str(data.get("base_url") or "").strip().rstrip("/")
+        if base_url:
+            parsed = urllib.parse.urlsplit(base_url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname \
+                    or parsed.username or parsed.password:
+                self._json(400, {"ok": False,
+                                 "error": "base_url 需要是合法的 http(s) 地址，且不能带用户名/密码"})
+                return
+        model = str(data.get("model") or "").strip()[:80]
+        key_in = str(data.get("api_key") or "").strip()
+        if len(key_in) > 400:
+            self._json(400, {"ok": False, "error": "密钥过长"})
+            return
+        final_prov = prov or "deepseek"
+        final_base = base_url or PROVIDERS[final_prov]["base_url"]
+        with SETTINGS_LOCK:
+            try:
+                cur = _read_json(REAL_SETTINGS_PATH, {})
+                if not isinstance(cur, dict):
+                    cur = {}
+                # 字段级更新：只覆盖请求中出现的模型配置项，其余既有字段原样保留
+                if prov:
+                    cur["llm_provider"] = prov
+                if base_url:
+                    cur["llm_base_url"] = base_url[:200]
+                if model:
+                    cur["llm_model"] = model
+                if key_in:
+                    enc = protect_key(key_in)
+                    if not enc:
+                        # 与 /config 同一安全口径：DPAPI 不可用绝不降级为明文落盘。
+                        self._json(500, {"ok": False,
+                                         "error": "系统加密组件（DPAPI）不可用，为避免密钥明文写盘，本次未保存。"
+                                                  "可以改用环境变量 SIU_LLM_API_KEY / DEEPSEEK_API_KEY 提供密钥。"})
+                        return
+                    cur["llm_api_key_enc"] = enc
+                    cur["llm_key_enc"] = "dpapi"
+                    cur.pop("llm_api_key", None)
+                    cur["llm_key_provider"] = final_prov
+                    cur["llm_key_origin"] = _origin_key(final_base)
+                written = _write_settings_json(cur, REAL_SETTINGS_PATH)
+            except OSError as e:
+                self._json(500, {"ok": False, "error": "写入失败：" + str(e)[:120]})
+                return
+        if not written:
+            self._json(500, {"ok": False, "error": "settings.json 写入失败（原子写未完成）"})
+            return
+        # 不热重载：演示进程仍用假模型，重启后才按真实配置进入完整模式。
+        self._json(200, {"ok": True, "next": "restart_full"})
+
     def _drain_body(self):
         """读完未使用的请求体，避免 keep-alive 把残留字节当成下一条请求。"""
         try:
@@ -4286,6 +4423,10 @@ class Handler(BaseHTTPRequestHandler):
             if not _session_user(self.headers) and not (path == "/push/queue" and self._tray_mode()):
                 self._json(401, {"ok": False, "error": "请先登录"})
                 return
+        # ---------- 演示模式状态 ----------
+        if path == "/demo/status":
+            self._demo_status()
+            return
         # ---------- Alpha：Persona / Agent Runtime（独立包转交，失败静默降级）----------
         if _alpha_handle(self, path, "GET", _session_user(self.headers)):
             return
@@ -4721,6 +4862,22 @@ class Handler(BaseHTTPRequestHandler):
         # 统一鉴权闸门：除注册/登录/登出/本机退出外，所有写接口都必须带有效会话。
         if path not in _PUBLIC_POST and not _session_user(self.headers):
             self._json(401, {"ok": False, "error": "请先登录"})
+            return
+        # ---------- 演示模式：种子导入 / 退出 / 保存模型配置 ----------
+        if path in ("/demo/seed", "/demo/exit", "/demo/save-key"):
+            if path == "/demo/save-key":
+                self._demo_save_key()  # 自行读取并解析请求体
+                return
+            n = int(self.headers.get("Content-Length", "0") or 0)
+            if n:
+                try:
+                    self.rfile.read(n)
+                except OSError:
+                    pass
+            if path == "/demo/seed":
+                self._demo_seed()
+            else:
+                self._demo_exit()
             return
         # ---------- Alpha：Persona / Agent Runtime（独立包转交，失败静默降级）----------
         if _alpha_handle(self, path, "POST", _session_user(self.headers)):
