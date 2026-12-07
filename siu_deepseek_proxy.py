@@ -3936,6 +3936,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        # 私有数据（记忆/画像/主动理解/Studio 模块与记录等）一律禁止浏览器与中间层存储，
+        # 配合 service worker network-only：换账号 / 登出后读不到前一账号残留缓存。
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         for header in (headers or []):
             self.send_header("Set-Cookie", header)
