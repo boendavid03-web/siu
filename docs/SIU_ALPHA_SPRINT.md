@@ -7,7 +7,7 @@
 
 | # | 维度 | 负责线 | 已实现 | 开发中 | 阻塞 | 是否进 Alpha | 测试状态 |
 |---|---|---|---|---|---|---|---|
-| 1 | 对话与多人格（Persona 12 类型 × 7 场景） | alpha-persona | `personas.json` 12 个类型（布阵/拆解/督办/机锋/台账/守夜/落地/拆机/共感/留白…）、7 个场景 override、禁用话术清单；`persona_eval.py` 评测脚本 | 人格切换与"多人格独立分析→综合"未接（今晚只出契约） | 需要 `PERSONA_CONTRACT.md` 定输入输出 | 是 | persona_eval 脚本可跑，未纳入 unittest 基线；契约 smoke 待合入 |
+| 1 | 对话与多人格（Persona 12 类型 × 7 场景） | alpha-persona | Day2 已落地：`PersonaEngine.list_personas()` 读 16 人格、`respond_multi()` 逐人格拼风格 prompt → 逐次调用 → ≥2 段成功后综合；`alpha_ui/persona.js`；`test_persona_engine.py` 7 条 | 记忆/画像注入未接（`used_memory_ids` 恒空）；超时/限流仅字段占位 | 无 | 是 | `test_persona_engine` 7 条 + `test_alpha_routes` 里 4 条 HTTP 联调 ✅ |
 | 2 | 长期记忆（写入/召回/去重/来源） | alpha-proactive | `siu_memory/` 完整（`test_memory_engine`、`test_memory_api`、`test_memory_usage`、`test_memory_migration`） | 无 | 无 | 是 | 已进 347 基线 ✅ |
 | 3 | 用户画像 12 维（含来源与置信度） | alpha-proactive | `siu_user_model.py` + `siu_understanding/`；`test_profile_model`、`test_profile_api`、`test_profile_deny`、`test_understanding_core` | 画像纠偏入口的 UI 打磨 | 无 | 是 | 已进 347 基线 ✅ |
 | 4 | 主动服务（缺口发现→主动提问→反馈→策略） | alpha-proactive | 2.2 主动理解：缺口排序、问题生成、反馈影响策略、来源可解释；`test_understanding_2_2_1`、`test_proactive_engine`、`test_proactive_policy` | Alpha 里把节奏改成"每天 N 条以内"的策略参数 | 无 | 是 | 已进 347 基线 + `e2e_2_2.py` 8/8 ✅ |
@@ -15,10 +15,10 @@
 | 6 | 功能工坊 Studio（一句话建模块→预览→安装→增删改） | alpha-studio | 2.3：`siu_studio/` 16 条路由 + 三文件前端 + 5 模板；`test_studio_*` 9 个文件 | P0 收口修 4 个缺陷（隐私扫描、回滚丢字段、SW 缓存、版本不可变） | CI 隐私扫描（今晚修） | 是 | 347 里 Studio 子集 149 条；`e2e_2_3.py` 44 条 ✅ |
 | 7 | 版本与回滚（不可变快照 / 非破坏回滚） | alpha-studio | 版本快照、非破坏回滚（记录不删）、`test_studio_versions` 6 条 | 改不可变快照 + 同版本禁重写 + 回滚后新增版本不覆盖旧号 | 无 | 是 | 修完随 `test_studio_versions` 结算 |
 | 8 | 权限与隐私（声明/隔离/隐私扫描/无私人信息入 prompt） | alpha-integration | Studio `permissions.py`（只读 403、跨账号 404）、`siu_privacy_settings`、CI `privacy_scan --strict`、`test_phase0_security` | 把"默认不带私人上下文"写成 Runtime 契约条款 | 无 | 是 | 347 基线 + `--isolation` 10/10 ✅ |
-| 9 | Agent Runtime 工具执行（读课表/待办→计划→确认后写入） | alpha-agent-runtime | **无真实实现**：只有 `_ppt_demo/_fake_jwxt` 的演示假数据 | 今晚出 `RUNTIME_CONTRACT.md` + `siu_agent/runtime.py` 空实现（可 import、不接线） | 工具注册/确认机制未定 | 是（Day2-3） | smoke：契约结构可构造 + 参数校验 |
+| 9 | Agent Runtime 工具执行（读课表/待办→计划→确认后写入） | alpha-agent-runtime | Day2 已落地：`ToolRegistry` / `RuntimeEngine`（plan / dispatch / run_many / propose / 审计 / 幂等 / 超时 / 输出截断）；工具 `read_todos`（只读）+ `write_todo`（写，必须 `confirmation_id`，否则 403 不落盘）；`alpha_ui/runtime.js`；`test_runtime_engine.py` 10 条 | 课表/记忆/目标/文件/Studio 记录等只读工具；多人格并行调度；确认状态机持久化；审计 JSONL 落盘 | 无 | 是 | `test_runtime_engine` 10 条 + `test_alpha_routes` 里 4 条 HTTP 联调 + 浏览器 E2E 5 条 ✅ |
 | 10 | 推送与通知（本机托盘 / 待办提醒） | alpha-product | 后端 `/push/queue` + 托盘只读通道（`_tray_mode` 三重条件）、`tests/push_title_check.py` | 与企业微信/系统通知的正式接线 | 无 | 是 | 脚本级可跑，未纳入 unittest 基线 |
 | 11 | 交付形态（PWA + 桌面壳 + Android 骨架） | alpha-product | `sw.js` + `manifest.webmanifest` + `icons/`；`SIU桌面版.pyw`（pywebview）；`android/` + `capacitor-www/` 骨架 | SW 私有接口改 network-only（今晚）；安装包与首启引导（Day4） | 无 | 是 | `tests/pwa_sw_check.py`、`acceptance_pwa_check.py` 脚本级 |
-| 12 | 演示与验收（三闭环 + CI 守门） | alpha-integration | 三份 E2E：`e2e_2_1.py` 26 条、`e2e_2_2.py` 8 条、`e2e_2_3.py` 44 条；GitHub Actions（Python + JS 语法 + unittest + 隐私扫描） | 演示数据与一键演示脚本（Day4） | 无 | 是 | CI 绿 = 唯一合并门槛 |
+| 12 | 演示与验收（三闭环 + CI 守门） | alpha-integration | 四份 E2E：`e2e_2_1.py` 26 条、`e2e_2_2.py` 8 条、`e2e_2_3.py` 57 条（Studio 线）、`e2e_alpha_panel.py` 17 条（C 闭环：浮球点击→多人格→综合→执行→确认写入）；GitHub Actions（Python + JS 语法 + unittest + 隐私扫描） | 三闭环串成一条连续演示脚本（Day4） | 无 | 是 | CI 绿 = 唯一合并门槛；`e2e_alpha_panel.py` 17/17、单测 247 条 ✅ |
 
 ## 图例与纪律
 
@@ -41,6 +41,20 @@
 | 6 条 alpha 分支 | ✅ 完成 | 均自 `origin/main@5e46e80` 建线并推送 |
 
 **Demo B 可演性**：`python tests/e2e/e2e_2_3.py` 以真实 Chromium 点击 + 真实 SQLite 跑完整条链路（一句话建模块 → 预览 → 安装 → 录数据 → 自然语言改 → 升级 → 回滚 → 数据还在），57 条断言 fail=0。
+
+## Day2 完成状态（Persona / Runtime / Product 三线 + 集成接线）
+
+| 事项 | 状态 | 证据 |
+|---|---|---|
+| Persona 多人格 + 综合 | ✅ 完成 | `6350cc0`（`feature/alpha-persona`）；调用次数 = 角色数 + 1；`test_persona_engine` 7 条 |
+| Agent Runtime 读写 + 确认闸门 | ✅ 完成 | `63091a9`（`feature/alpha-agent-runtime`）；`test_runtime_engine` 10 条 |
+| 产品壳 / 演示数据 / 打包 dry-run | ✅ 完成 | `16aba61`（`feature/alpha-product`）；`alpha_ui/shell.js`、`tools/demo_data.py`、`packaging/build_windows.ps1 -DryRun` |
+| 三线合并 + 契约 smoke 对齐 | ✅ 完成 | `3a4b8fe`；237 条全绿（212 基线 + 7 + 10 + 8） |
+| Alpha 接真实前端（HTTP + 浮球面板） | ✅ 完成 | `e37058d`；`POST /alpha/persona/respond`、`/alpha/runtime/{tools,run,confirm}` 全通；`test_alpha_routes` 10 条；**单测 247 条 OK** |
+| 浏览器真点击演示（闭环 C） | ✅ 完成 | `tests/e2e/e2e_alpha_panel.py` 17 断言 fail=0（浮球 → 选 2 人格 → 两段回答不同 + 综合段 → 切 Tab 不丢结果 → 读待办出方案 → 确认写入真实落盘 +1 条） |
+| 记忆/画像注入多人格 | ⛔ 未实现 | 契约 §5.1 闸门未落地，`used_memory_ids` 恒空 |
+| 课表等其他只读工具 | ⛔ 未实现 | 本批只降级出 `read_todos` + `write_todo` 两只 |
+| 审计 JSONL 落盘 / 429 限流 / 撤销栈 | ⛔ 未实现 | 审计仅内存记录；限流只有"单次 ≤4 人格"这一条硬约束 |
 
 ## 三条演示闭环（所有实现的验收锚点）
 
