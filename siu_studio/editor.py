@@ -252,13 +252,17 @@ def revise_manifest(manifest: dict, instruction: str, *,
     base = copy.deepcopy(manifest)
 
     if callable(llm):
-        try:
-            parsed = manifest_from_llm_text(llm(_revise_prompt(base, instruction)))
-            if parsed is not None:
-                parsed["version"] = bump_version(parsed.get("version"))
-                return parsed
-        except Exception:  # noqa: BLE001
-            pass
+        prompt = _revise_prompt(base, instruction)
+        for attempt in (1, 2):  # 首轮 + 一次重试，仍不行才走本地规则
+            try:
+                text = llm(prompt if attempt == 1 else
+                           prompt + "\n上一次输出不是合法 JSON，请只输出一个 JSON 对象，不要解释。\n")
+                parsed = manifest_from_llm_text(text)
+                if parsed is not None:
+                    parsed["version"] = bump_version(parsed.get("version"))
+                    return parsed
+            except Exception:  # noqa: BLE001
+                continue
 
     revised, changed = _apply_local_rules(base, str(instruction or ""))
     if not changed:

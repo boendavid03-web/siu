@@ -66,6 +66,9 @@
       '.siu-preview-block{border:1px solid ' + CSS_VARS.line + ';border-radius:12px;padding:12px;display:grid;gap:10px;}',
       '.siu-preview-name{font-weight:600;font-size:14px;color:' + CSS_VARS.fg + ';}',
       '.siu-preview-desc{font-size:12px;color:' + CSS_VARS.muted + ';}',
+      '.siu-src-badge{font-size:11px;align-self:start;border:1px solid ' + CSS_VARS.line + ';border-radius:12px;padding:3px 9px;color:' + CSS_VARS.muted + ';}',
+      '.siu-src-badge[data-manifest-source="model"]{color:#2f7d4f;border-color:#2f7d4f;}',
+      '.siu-src-warn{font-size:11px;color:#a9552f;}',
       '.siu-table{width:100%;border-collapse:collapse;font-size:12px;}',
       '.siu-table th,.siu-table td{border-bottom:1px solid ' + CSS_VARS.line + ';padding:6px 8px;text-align:left;color:' + CSS_VARS.fg + ';}',
       '.siu-table th{color:' + CSS_VARS.muted + ';font-weight:600;}',
@@ -212,11 +215,23 @@
   // ------------------------------------------------------------------
   // 预览 / diff 渲染
   // ------------------------------------------------------------------
-  function renderManifestPreview(previewEl, manifest, checks, permissions) {
-    while (previewEl.firstChild) previewEl.removeChild(previewEl);
+  function renderManifestPreview(previewEl, manifest, checks, permissions, meta) {
+    while (previewEl.firstChild) previewEl.removeChild(previewEl.firstChild);
     var block = el('div', 'siu-preview-block');
 
     block.appendChild(el('div', 'siu-preview-name', manifest.name || ''));
+    var src = (meta && meta.source) || '';
+    if (src) {
+      var badge = el('div', 'siu-src-badge',
+        src === 'model' ? '模型生成' : ('模板生成' + (meta.reason ? ' · ' + meta.reason : '')));
+      badge.setAttribute('data-manifest-source', src);
+      block.appendChild(badge);
+      if (meta && meta.unstable) {
+        var warn = el('div', 'siu-src-warn', '当前模型输出不稳定，已使用模板生成；可稍后重试或检查 Key/网络。');
+        warn.setAttribute('data-model-unstable', '1');
+        block.appendChild(warn);
+      }
+    }
     block.appendChild(el('div', 'siu-preview-desc', manifest.description || ''));
 
     var fields = (manifest.schema && manifest.schema.fields) || [];
@@ -313,7 +328,9 @@
     deps.api('/studio/preview', { method: 'POST', body: { description: description } })
       .then(function (json) {
         pending = { plan_token: json.plan_token, manifest: json.manifest, mode: 'install' };
-        renderManifestPreview(m.preview, json.manifest, json.checks, (json.manifest && json.manifest.permissions));
+        renderManifestPreview(m.preview, json.manifest, json.checks,
+          (json.manifest && json.manifest.permissions),
+          { source: json.manifest_source, reason: json.fallback_reason, unstable: json.model_unstable });
         m.installBtn.disabled = false;
       })
       .catch(function (e) {
@@ -343,6 +360,11 @@
         pending.plan_token = json.plan_token;
         pending.manifest = json.manifest;
         renderDiff(m.preview, json.diff, json.manifest);
+        if (json.manifest_source) {
+          m.preview.appendChild(el('div', 'siu-src-badge',
+            json.manifest_source === 'model' ? '模型生成'
+              : ('模板生成' + (json.fallback_reason ? ' · ' + json.fallback_reason : ''))));
+        }
         m.upgradeBtn.disabled = false;
       })
       .catch(function (e) {

@@ -17,6 +17,8 @@ import re
 from typing import Callable, Optional
 
 from siu_studio.manifest import ManifestError, validate_manifest
+from siu_studio.schema import (ALLOWED_ACTIONS, ALLOWED_BOARDS, ALLOWED_COMPONENTS,
+                               ALLOWED_FIELD_TYPES, ALLOWED_KINDS, ALLOWED_TRIGGERS)
 from siu_studio import templates
 
 
@@ -70,6 +72,88 @@ def manifest_from_llm_text(text: str) -> Optional[dict]:
     return manifest
 
 
+_KIND_ALIASES = {
+    "module": "list", "registry": "list", "table": "list", "record": "list",
+    "database": "list", "todo": "list", "checklist": "list", "ledger": "list",
+    "log": "list", "tracker": "list", "cards": "cards",
+}
+_COMPONENT_ALIASES = {
+    "table": "list", "grid": "list", "records": "list", "list_view": "list",
+    "fields": "form", "input": "form", "inputs": "form",
+    "heading": "section", "text": "section", "paragraph": "section",
+    "chart": "chart_placeholder", "stats": "chart_placeholder",
+}
+_FIELD_ALIASES = {
+    "string": "text", "str": "text", "textarea": "long_text", "text_area": "long_text",
+    "int": "number", "integer": "number", "float": "number", "double": "number",
+    "checkbox": "bool", "boolean": "bool", "select": "enum", "choice": "enum",
+    "dropdown": "enum", "datetime": "date",
+}
+
+
+def _normalize_llm_manifest(data: dict) -> dict:
+    """把模型常见的“近义词写法”收敛到白名单，避免因为叫法不同就整份作废。
+
+    只做同义替换与不合法选项的丢弃，不编造字段内容。
+    """
+    if not isinstance(data, dict):
+        return data
+    out = dict(data)
+    kind = str(out.get("kind") or "").strip().lower()
+    out["kind"] = kind if kind in ALLOWED_KINDS else _KIND_ALIASES.get(kind, "list")
+    board = str(out.get("board") or "").strip().lower()
+    out["board"] = board if board in ALLOWED_BOARDS else "work"
+
+    schema = out.get("schema")
+    if isinstance(schema, dict):
+        schema = dict(schema)
+        fields = schema.get("fields")
+        if isinstance(fields, list):
+            fixed = []
+            for f in fields:
+                if not isinstance(f, dict):
+                    continue
+                f = dict(f)
+                ftype = str(f.get("type") or "").strip().lower()
+                f["type"] = ftype if ftype in ALLOWED_FIELD_TYPES else _FIELD_ALIASES.get(ftype, "text")
+                fixed.append(f)
+            schema["fields"] = fixed
+        out["schema"] = schema
+
+    layout = out.get("layout")
+    if isinstance(layout, dict):
+        comps = layout.get("components")
+        if isinstance(comps, list):
+            fixed_comps = []
+            for c in comps:
+                if not isinstance(c, dict):
+                    continue
+                c = dict(c)
+                ctype = str(c.get("type") or "").strip().lower()
+                c["type"] = ctype if ctype in ALLOWED_COMPONENTS else _COMPONENT_ALIASES.get(ctype)
+                if c.get("type"):
+                    fixed_comps.append(c)
+            layout = dict(layout)
+            layout["components"] = fixed_comps
+            out["layout"] = layout
+
+    workflows = out.get("workflows")
+    if isinstance(workflows, list):
+        kept = []
+        for wf in workflows:
+            if not isinstance(wf, dict):
+                continue
+            wf = dict(wf)
+            action = wf.get("action")
+            trigger = wf.get("trigger") or "manual"
+            wf["trigger"] = trigger if trigger in ALLOWED_TRIGGERS else "manual"
+            if action not in ALLOWED_ACTIONS:
+                wf["action"] = "create_record" if wf.get("name") in ("create", None) else "none"
+            kept.append(wf)
+        out["workflows"] = kept
+    return out
+
+
 def _parse_llm_output(text: str) -> tuple[Optional[dict], list[str]]:
     """解析模型输出，返回 (过校验的 manifest 或 None, 错误原因列表)。"""
     if not isinstance(text, str) or not text.strip():
@@ -91,7 +175,7 @@ def _parse_llm_output(text: str) -> tuple[Optional[dict], list[str]]:
             last_errors = ["模型输出不是 JSON 对象"]
             continue
         try:
-            return validate_manifest(data), []
+            return validate_manifest(_normalize_llm_manifest(data)), []
         except ManifestError as exc:
             last_errors = list(exc.errors or [])
             continue

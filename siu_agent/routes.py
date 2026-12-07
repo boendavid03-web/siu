@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from .demo_llm import make_demo_llm
 from .persona import PersonaBudget, PersonaEngine
+from .real_llm import make_persona_llm
 from .runtime import (RuntimeBindings, RuntimeBudget, RuntimeEngine, ToolCall,
                       build_default_registry)
 
@@ -93,7 +94,8 @@ def handle(handler, path: str, method: str, user: dict | None = None) -> bool:
 
     if path == "/alpha/persona" and method == "GET":
         items = PersonaEngine().list_personas()
-        handler._json(200, {"ok": True, "items": items, "manifest_by": "demo"})
+        _, engine = make_persona_llm()
+        handler._json(200, {"ok": True, "items": items, "manifest_by": engine, "engine": engine})
         return True
 
     if path == "/alpha/persona/respond" and method == "POST":
@@ -106,7 +108,7 @@ def handle(handler, path: str, method: str, user: dict | None = None) -> bool:
             return _err(handler, 400, "bad_request", "persona_ids 不能为空")
         if len(ids) > _MAX_PERSONAS:
             return _err(handler, 429, "rate_limited", "单次最多选择 4 个人格")
-        llm = _LLM_FACTORY()
+        llm, engine = make_persona_llm()
         result = PersonaEngine().respond_multi(
             question=question, persona_ids=[str(i) for i in ids], llm=llm,
             budget=PersonaBudget(), scene=body.get("scene") or None,
@@ -119,7 +121,8 @@ def handle(handler, path: str, method: str, user: dict | None = None) -> bool:
             "question": question,
             "replies": [_serialize_reply(r) for r in result.get("replies") or []],
             "synthesis": _serialize_reply(result.get("synthesis")) if result.get("synthesis") else None,
-            "manifest_by": "demo",
+            "manifest_by": engine,
+            "engine": engine,
         })
         return True
 

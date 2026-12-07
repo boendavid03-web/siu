@@ -144,13 +144,18 @@ class ProvenanceTest(unittest.TestCase):
         bad_entry = self.um.upsert("interaction_pref", "secret", "我住在某个不愿公开的地址",
                                    source="memory", memory_ids=[bad["memory_id"]])
         # 让受限条目排在同一维度最后（前 6 条之外），并确保在 7 天时间线里。
+        # 用「相对现在」的时间戳，避免测试随日历漂移（曾经写死 2026-12-0x）。
+        from datetime import datetime, timedelta
+        now = datetime.now()
         conn = self.store._conn
         with self.store._lock:
             conn.execute("UPDATE profile_entries SET updated_at = ? WHERE entry_id = ?",
-                         ("2026-12-01T00:00:00", bad_entry["entry_id"]))
+                         ((now - timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%S"),
+                          bad_entry["entry_id"]))
             for i, e in enumerate(entries):
                 conn.execute("UPDATE profile_entries SET updated_at = ? WHERE entry_id = ?",
-                             ("2026-12-03T00:0%d:00" % i, e["entry_id"]))
+                             ((now - timedelta(days=2, minutes=i)).strftime("%Y-%m-%dT%H:%M:%S"),
+                              e["entry_id"]))
             conn.commit()
         self.store.set_usage(bad["memory_id"], False)
         res = self._build(memory_types=["preference"])

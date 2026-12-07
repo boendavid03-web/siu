@@ -108,6 +108,14 @@
       if (!result) { return; }
       var replies = self.els.replies;
       replies.textContent = '';
+      var engine = result.engine || result.manifest_by || '';
+      if (engine) {
+        var isModel = engine === 'model';
+        var note = el('div', 'siu-persona-engine',
+          isModel ? '答案来源：真实模型' : '答案来源：内置规则（未接模型或模型不可用，不是模型输出）');
+        note.setAttribute('data-persona-engine', engine);
+        replies.appendChild(note);
+      }
       (result.replies || []).forEach(function (reply) {
         replies.appendChild(replyCard(reply));
       });

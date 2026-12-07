@@ -191,6 +191,73 @@ class StudioLlmWiringTest(unittest.TestCase):
         self.assertEqual(j["manifest_by"], "rule")
         self.assertEqual(j["llm_attempts"], 0)
 
+    def test_06_default_on_when_switch_absent(self):
+        """不设 SIU_STUDIO_LLM 也要走模型（普通用户不会配环境变量）。"""
+        self.mock.capture.reply = _wired_reply()
+        self.mock.reset()
+        os.environ.pop(SWITCH_ENV, None)
+        os.environ["SIU_LLM_BASE_URL"] = self.mock.base_url
+        os.environ["SIU_LLM_MODEL"] = "mock-model"
+        os.environ["SIU_LLM_API_KEY"] = "mock-key"
+        os.environ.pop("SIU_LLM_PROVIDER", None)
+        try:
+            code, j = self._preview("做一个用来验证默认开启的功能模块")
+            self.assertEqual(code, 200, j)
+            self.assertEqual(self.mock.count(), 1)
+            self.assertEqual(j["manifest_by"], "llm")
+            self.assertEqual(j["manifest_source"], "model")
+            self.assertEqual(j["fallback_reason"], "")
+        finally:
+            for k in ("SIU_LLM_BASE_URL", "SIU_LLM_MODEL", "SIU_LLM_API_KEY"):
+                os.environ.pop(k, None)
+
+    def test_07_falls_back_to_settings_json_config(self):
+        """环境变量全空时，从 settings.json（proxy CONFIG）接线，而不是永远模板。"""
+        import types
+
+        fake = types.ModuleType("siu_deepseek_proxy")
+        fake.CONFIG = {"base_url": self.mock.base_url, "model": "mock-model",
+                       "provider": "deepseek", "api_key": "mock-key"}
+        old = sys.modules.get("siu_deepseek_proxy")
+        sys.modules["siu_deepseek_proxy"] = fake
+        for k in (SWITCH_ENV, "SIU_LLM_BASE_URL", "SIU_LLM_MODEL",
+                  "SIU_LLM_API_KEY", "SIU_LLM_PROVIDER"):
+            os.environ.pop(k, None)
+        self.mock.capture.reply = _wired_reply()
+        self.mock.reset()
+        try:
+            code, j = self._preview("做一个验证设置文件接线的功能模块")
+            self.assertEqual(code, 200, j)
+            self.assertEqual(self.mock.count(), 1)
+            self.assertEqual(j["manifest_by"], "llm")
+            self.assertEqual(j["manifest_source"], "model")
+        finally:
+            if old is not None:
+                sys.modules["siu_deepseek_proxy"] = old
+            else:
+                sys.modules.pop("siu_deepseek_proxy", None)
+
+    def test_08_fallback_reason_surfaces_when_model_output_invalid(self):
+        """模型输出非法 JSON：重试 1 次后降级模板，必须带原因而非静默成功。"""
+        os.environ[SWITCH_ENV] = "1"
+        os.environ["SIU_LLM_BASE_URL"] = self.mock.base_url
+        os.environ["SIU_LLM_MODEL"] = "mock-model"
+        os.environ["SIU_LLM_API_KEY"] = "mock-key"
+        os.environ.pop("SIU_LLM_PROVIDER", None)
+        self.mock.capture.reply = "好的，我来帮你做一个模块（这里故意不是 JSON）"
+        self.mock.reset()
+        try:
+            code, j = self._preview("我要管理科研论文：标题、期刊、状态")
+            self.assertEqual(code, 200, j)
+            self.assertEqual(j["manifest_by"], "template")
+            self.assertEqual(j["manifest_source"], "template")
+            self.assertEqual(j["llm_attempts"], 2)  # 首轮 + 恰好一次重试
+            self.assertTrue(j["fallback_reason"])
+            self.assertIn("模型", j["fallback_reason"])
+        finally:
+            for k in (SWITCH_ENV, "SIU_LLM_BASE_URL", "SIU_LLM_MODEL", "SIU_LLM_API_KEY"):
+                os.environ.pop(k, None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

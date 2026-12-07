@@ -90,6 +90,9 @@ class Backend:
             "SIU_LLM_BASE_URL": self.llm_base,
             "SIU_LLM_MODEL": "mock-model",
             "SIU_LLM_API_KEY": "mock-key",
+            # 测试环境不许出站真实模型：人格面板固定用进程内规则演示模型
+            "SIU_PERSONA_LLM": "0",
+            "SIU_STUDIO_LLM": "0",
             "SIU_ALPHA_DIR": str(self.appdir / "alpha_demo"),
             "PYTHONIOENCODING": "utf-8",
         })

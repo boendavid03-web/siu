@@ -121,7 +121,17 @@ class StudioRoutesTest(unittest.TestCase):
         code, j = self.live.request("/studio/install", method="POST",
                                     body={"manifest": PAPER_MANIFEST}, token=self.token_a)
         self.assertEqual(code, 400, j)
-        self.assertEqual(j.get("code"), "plan_required")
+        # 缺凭证与「凭证过期 / 内容不一致」要给不同提示，别都塞成一句
+        self.assertEqual(j.get("code"), "plan_missing")
+        code, j = self.live.request("/studio/install", method="POST",
+                                    body={"plan_token": "expired-token",
+                                          "manifest": PAPER_MANIFEST}, token=self.token_a)
+        self.assertEqual(code, 400, j)
+        self.assertEqual(j.get("code"), "plan_expired")
+        code, j = self.live.request("/studio/install", method="POST",
+                                    body={"plan_token": "x"}, token=self.token_a)
+        self.assertEqual(code, 400, j)
+        self.assertEqual(j.get("code"), "manifest_missing")
 
     def test_05_invalid_manifest_rejected(self):
         bad = dict(PAPER_MANIFEST)

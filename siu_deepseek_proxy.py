@@ -525,6 +525,26 @@ def call_plain(messages: list, max_tokens: int = 700, sensitive_texts=None) -> s
     return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
 
 
+def _human_model_error(exc) -> str:
+    """把模型调用异常翻译成用户能看懂的一句话（不暴露内部路径 / 原始 errno）。"""
+    label = PROVIDERS.get(CONFIG.get("provider"), {}).get("label", "模型服务")
+    status = getattr(exc, "code", None)
+    if status == 401:
+        return "%s：API Key 无效或已过期，请在设置里更换 Key" % label
+    if status == 402:
+        return "%s：账户额度不足，请充值或在设置里更换 Key" % label
+    if status == 403:
+        return "%s：当前 Key 无权使用该模型，请在设置里检查 Key 与模型" % label
+    if status == 429:
+        return "%s：请求过于频繁，请稍后再试" % label
+    if status is not None:
+        return "%s返回错误（HTTP %s），请稍后重试" % (label, status)
+    reason = str(getattr(exc, "reason", exc) or "")
+    if isinstance(exc, TimeoutError) or "timed out" in reason.lower():
+        return "连接 %s 超时，请检查网络后重试" % label
+    return "无法连接 %s，请检查网络或代理设置" % label
+
+
 def _scrub_message_content(content, texts: list):
     """遮盖一条消息内容里的敏感正文；内容可为 str 或多模态 parts 列表。
 
@@ -6405,8 +6425,10 @@ class Handler(BaseHTTPRequestHandler):
                 detail = json.loads(e.read().decode("utf-8", "replace")).get("error", {}).get("message", "")
             except Exception:
                 pass
-            msg = "%s 返回 %s%s" % (PROVIDERS.get(CONFIG["provider"], {}).get("label", "模型服务"), e.code,
-                                    ("：" + detail[:200]) if detail else "")
+            msg = _human_model_error(e)
+            detail = str(detail or "").strip()
+            if detail and getattr(e, "code", None) not in (401, 402, 403, 429):
+                msg += "（%s）" % detail[:120]
             try:
                 self._sse({"error": msg})
                 self._sse({"done": {"status": "error", "error": msg}})
@@ -6414,8 +6436,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 sys.stderr.write("[chat] 写响应失败（HTTPError 分支），未发送 done\n")
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            net_msg = "连接 %s 失败：%s" % (PROVIDERS.get(CONFIG["provider"], {}).get("label", "模型服务"),
-                                          str(getattr(e, "reason", e))[:200])
+            net_msg = _human_model_error(e)
             try:
                 self._sse({"error": net_msg})
                 self._sse({"done": {"status": "error", "error": net_msg}})

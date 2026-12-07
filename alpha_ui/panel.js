@@ -123,6 +123,15 @@
     var box = el('div');
     box.id = 'siuAlphaResult';
     box.style.cssText = 'margin-top:10px;border-top:1px solid #333;padding-top:8px';
+    var engine = data.engine || data.manifest_by || '';
+    if (engine) {
+      var note = el('div', null, engine === 'model'
+        ? '答案来源：真实模型'
+        : '答案来源：内置规则（未接模型或模型不可用，不是模型输出）');
+      note.setAttribute('data-persona-engine', engine);
+      note.style.cssText = 'font-size:11px;margin-bottom:6px;color:' + (engine === 'model' ? '#7bd88f' : '#d8a657');
+      box.appendChild(note);
+    }
     (data.replies || []).forEach(function (rep, i) {
       var name = (state.personas.find(function (p) { return p.id === rep.persona_id; }) || {}).name || rep.persona_id;
       var d = el('div', 'siu-alpha-reply');

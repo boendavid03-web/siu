@@ -99,19 +99,41 @@ def _issue_plan(uid: str, action: str, manifest: dict, module_id: str = "") -> s
     return token
 
 
-def _consume_plan(uid: str, action: str, token: str, manifest: dict, module_id: str = "") -> bool:
+def _consume_plan_detail(uid: str, action: str, token: str, manifest: dict,
+                         module_id: str = "") -> str:
+    """消费预览凭证；失败时返回原因码（``ok`` 表示成功）。
+
+    - ``plan_missing``：没带 token
+    - ``plan_expired``：过期或不存在（含已被用过）
+    - ``plan_mismatch``：token 对不上（别人 / 别的动作 / 别的模块 / 内容被改）
+    """
+    if not str(token or "").strip():
+        return "plan_missing"
     with _PLANS_LOCK:
         plan = _PLANS.pop(str(token or ""), None)
     if not isinstance(plan, dict):
-        return False
+        return "plan_expired"
     if plan.get("uid") != uid or plan.get("action") != action:
-        return False
+        return "plan_mismatch"
     if module_id and plan.get("module_id") != module_id:
-        return False
+        return "plan_mismatch"
     if time.time() - float(plan.get("created") or 0) > PLAN_TTL:
-        return False
+        return "plan_expired"
     # token 绑定的内容必须与提交内容一致，避免"预览 A、安装 B"
-    return _digest(plan.get("manifest")) == _digest(manifest)
+    if _digest(plan.get("manifest")) != _digest(manifest):
+        return "plan_mismatch"
+    return "ok"
+
+
+def _consume_plan(uid: str, action: str, token: str, manifest: dict, module_id: str = "") -> bool:
+    return _consume_plan_detail(uid, action, token, manifest, module_id) == "ok"
+
+
+_PLAN_ERROR_TEXT = {
+    "plan_missing": ("缺少预览凭证（plan_token），请先点「预览」再安装", "plan_missing"),
+    "plan_expired": ("预览已过期或已使用，请重新预览后再安装", "plan_expired"),
+    "plan_mismatch": ("预览内容与当前提交不一致（或不是同一次预览），请重新预览", "plan_mismatch"),
+}
 
 
 def _bad(handler, status: int, error: str, **extra):
@@ -214,24 +236,65 @@ def _resolve_manifest(payload: dict) -> dict:
 
 _LLM_SWITCH_ENV = "SIU_STUDIO_LLM"
 _LLM_TIMEOUT_DEFAULT = 20.0
-_LLM_MAX_TOKENS_DEFAULT = 512
+_LLM_MAX_TOKENS_DEFAULT = 2048  # 推理型模型会先花 token 思考，512 会被吃光导致空正文
 
 
 def _env_flag(name: str) -> bool:
     return str(os.environ.get(name) or "").strip().lower() in ("1", "true", "on", "yes")
 
 
-def _studio_llm_config() -> Optional[dict]:
-    """取模型配置；未授权 / 未配齐 / 远程无密钥时返回 None（拒绝构造出站客户端）。"""
-    if not _env_flag(_LLM_SWITCH_ENV):
+def _switch_state() -> str:
+    """开关状态：``off`` 仅当显式 SIU_STUDIO_LLM=0/false/off；其余（含未设置）为 ``auto``。
+
+    用户不需要配任何环境变量：settings.json 里有可用模型时默认就走模型。
+    """
+    raw = os.environ.get(_LLM_SWITCH_ENV)
+    if raw is None or str(raw).strip() == "":
+        return "auto"
+    return "on" if _env_flag(_LLM_SWITCH_ENV) else "off"
+
+
+def _settings_llm_config() -> Optional[dict]:
+    """从应用配置（settings.json → proxy 的 CONFIG）取模型配置。
+
+    键名以 ``siu_deepseek_proxy.load_config`` 的产出为准：base_url / model /
+    provider / api_key（DPAPI 已在该函数里解密，此处只读结果，不落盘不打印）。
+    """
+    cfg = None
+    try:  # 延迟导入：routes 由 proxy 导入，模块加载期不能反向依赖
+        import siu_deepseek_proxy as proxy  # noqa: PLC0415
+        cfg = getattr(proxy, "CONFIG", None)
+    except Exception:  # noqa: BLE001 独立运行时（测试）没有 proxy 也能启动
+        cfg = None
+    if not isinstance(cfg, dict):
         return None
-    base_url = str(os.environ.get("SIU_LLM_BASE_URL") or "").strip().rstrip("/")
-    model = str(os.environ.get("SIU_LLM_MODEL") or "").strip()
+    base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
+    model = str(cfg.get("model") or "").strip()
     if not base_url or not model:
         return None
+    return {"base_url": base_url, "model": model,
+            "provider": str(cfg.get("provider") or "").strip().lower(),
+            "api_key": str(cfg.get("api_key") or "").strip()}
+
+
+def _studio_llm_config() -> Optional[dict]:
+    """取模型配置；优先级：环境变量 > settings.json；远程无密钥时拒绝出站。"""
+    if _switch_state() == "off":
+        return None
+    env_base = str(os.environ.get("SIU_LLM_BASE_URL") or "").strip().rstrip("/")
+    env_model = str(os.environ.get("SIU_LLM_MODEL") or "").strip()
+    base_url, model = env_base, env_model
     provider = str(os.environ.get("SIU_LLM_PROVIDER") or "").strip().lower()
     api_key = str(os.environ.get("SIU_LLM_API_KEY")
                   or os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+    if not base_url or not model:
+        fallback = _settings_llm_config()
+        if fallback is None:
+            return None
+        base_url = base_url or fallback["base_url"]
+        model = model or fallback["model"]
+        provider = provider or fallback["provider"]
+        api_key = api_key or fallback["api_key"]
     host = urllib.parse.urlparse(base_url).hostname or ""
     local_host = host in ("127.0.0.1", "localhost", "::1")
     # 远程付费端点没有密钥 → 绝不出站；本地（ollama / 回环）允许无 key。
@@ -252,7 +315,8 @@ def _studio_llm_config() -> Optional[dict]:
 
 def _build_studio_llm(cfg: Optional[dict]) -> tuple[Optional[Callable[[str], str]], dict]:
     """构造 ``(callable, recorder)``；``cfg=None`` 时返回 ``(None, 空 recorder)``。"""
-    recorder: dict = {"attempts": 0, "called": False, "last_reply": "", "error": ""}
+    recorder: dict = {"attempts": 0, "called": False, "last_reply": "", "error": "",
+                      "error_kind": ""}
     if cfg is None:
         return None, recorder
 
@@ -266,6 +330,9 @@ def _build_studio_llm(cfg: Optional[dict]) -> tuple[Optional[Callable[[str], str
             "max_tokens": cfg["max_tokens"],
             "messages": [{"role": "user", "content": str(prompt or "")}],
         }
+        if cfg.get("provider") == "deepseek":
+            # 关掉“先思考”：推理 token 会把结构化输出的预算吃掉，正文变空
+            body["thinking"] = {"type": "disabled"}
         headers = {"Content-Type": "application/json"}
         if cfg["api_key"]:
             headers["Authorization"] = "Bearer " + cfg["api_key"]
@@ -277,14 +344,74 @@ def _build_studio_llm(cfg: Optional[dict]) -> tuple[Optional[Callable[[str], str
             with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
                 data = json.loads(resp.read().decode("utf-8") or "{}")
             reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            if not str(reply).strip():
+                recorder["error_kind"] = "empty"
+                recorder["error"] = "empty content"
+                raise RuntimeError("model_empty")
             recorder["called"] = True
             recorder["last_reply"] = str(reply)
             return str(reply)
         except Exception as exc:  # noqa: BLE001 交回 generator/editor 走降级
             recorder["error"] = "%r" % exc
+            recorder["error_kind"] = _classify_llm_error(exc)
             raise
 
     return callable, recorder
+
+
+def _classify_llm_error(exc) -> str:
+    """把模型调用异常归成可读类别（给用户看，不暴露内部路径）。"""
+    status = getattr(exc, "code", None)
+    if status in (401, 403):
+        return "auth"
+    if status == 402:
+        return "quota"
+    if status == 429:
+        return "rate_limit"
+    if isinstance(exc, (TimeoutError,)) or "timed out" in str(exc).lower():
+        return "timeout"
+    if isinstance(exc, urllib.error.HTTPError):
+        return "http"
+    if "model_empty" in str(exc):
+        return "empty"
+    return "network"
+
+
+_LLM_ERROR_TEXT = {
+    "auth": "API Key 无效或已过期，请在设置里更换",
+    "quota": "模型额度不足，请充值或在设置里更换 Key",
+    "rate_limit": "模型服务限流，请稍后重试",
+    "timeout": "模型响应超时，请稍后重试",
+    "network": "无法连接模型服务，请检查网络或代理设置",
+    "http": "模型服务返回错误",
+    "empty": "模型没返回正文（可能被截断），请重试",
+}
+
+
+#: 连续降级计数（进程内）：≥3 时告诉用户“模型不稳定，已用模板”。
+_LLM_STREAK = {"count": 0}
+
+
+def _model_outcome(origin: str, recorder: dict) -> tuple[str, str, bool]:
+    """返回 ``(manifest_source, fallback_reason, model_unstable)``。
+
+    - ``manifest_source``：``model`` / ``template``（给前端角标用）。
+    - ``fallback_reason``：降级原因的人话；模型成功时为空串。
+    - ``model_unstable``：连续 3 次「调用过模型但没采纳」→ True。
+    """
+    used_model = origin == "llm"
+    if used_model:
+        _LLM_STREAK["count"] = 0
+        return "model", "", False
+
+    attempted = recorder.get("attempts", 0) > 0
+    if attempted:
+        kind = recorder.get("error_kind") or ""
+        reason = _LLM_ERROR_TEXT.get(kind) or "模型输出不符合模块定义"
+        _LLM_STREAK["count"] += 1
+    else:
+        reason = "未配置可用模型（设置里填 Key 后可用模型生成）"
+    return "template", reason, _LLM_STREAK["count"] >= 3
 
 
 def _attribute_origin(result: dict, recorder: dict, *, mode: str) -> str:
@@ -402,6 +529,7 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
             except ManifestError as exc:
                 return _manifest_error(handler, exc)
             _log_manifest_origin("preview", origin, recorder)
+            source, fallback_reason, unstable = _model_outcome(origin, recorder)
             problems = _declaration_problems(manifest)
             if problems:
                 return _bad(handler, 400, "模块申请的权限超出允许范围",
@@ -410,6 +538,9 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
             handler._json(200, {"ok": True, "manifest": manifest,
                                 "checks": _checks(manifest), "plan_token": token,
                                 "manifest_by": origin,
+                                "manifest_source": source,
+                                "fallback_reason": fallback_reason,
+                                "model_unstable": unstable,
                                 "llm_attempts": recorder["attempts"]})
             return True
 
@@ -418,16 +549,24 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
             payload, err = handler._json_body()
             if err:
                 return _bad(handler, 400, err, code="bad_request")
+            raw_manifest = payload.get("manifest")
+            if raw_manifest in (None, "", {}):
+                return _bad(handler, 400,
+                            "缺少模块定义（manifest）。请先「预览」，再点「安装」。",
+                            code="manifest_missing")
             try:
-                manifest = validate_manifest(payload.get("manifest") or {})
+                manifest = validate_manifest(raw_manifest or {})
             except ManifestError as exc:
                 return _manifest_error(handler, exc)
             problems = _declaration_problems(manifest)
             if problems:
                 return _bad(handler, 400, "模块申请的权限超出允许范围",
                             code="install_rejected", errors=problems)
-            if not _consume_plan(uid, "install", payload.get("plan_token"), manifest):
-                return _bad(handler, 400, "预览已过期，请重新预览再安装", code="plan_required")
+            plan_state = _consume_plan_detail(uid, "install", payload.get("plan_token"), manifest)
+            if plan_state != "ok":
+                text, code = _PLAN_ERROR_TEXT.get(plan_state,
+                                                 ("预览凭证无效，请重新预览", "plan_required"))
+                return _bad(handler, 400, text, code=code)
             try:
                 module = store.create_module(uid, manifest)
             except ValueError as exc:
@@ -541,10 +680,14 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 except ManifestError as exc:
                     return _manifest_error(handler, exc)
                 _log_manifest_origin("revise", origin, recorder)
+                source, fallback_reason, unstable = _model_outcome(origin, recorder)
                 token = _issue_plan(uid, "upgrade", new, mid)
                 handler._json(200, {"ok": True, "manifest": new,
                                     "diff": manifest_diff(old, new), "plan_token": token,
                                     "manifest_by": origin,
+                                    "manifest_source": source,
+                                    "fallback_reason": fallback_reason,
+                                    "model_unstable": unstable,
                                     "llm_attempts": recorder["attempts"]})
                 return True
 
@@ -553,12 +696,19 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 payload, err = handler._json_body()
                 if err:
                     return _bad(handler, 400, err, code="bad_request")
+                if payload.get("manifest") in (None, "", {}):
+                    return _bad(handler, 400,
+                                "缺少模块定义（manifest）。请先「预览变更」，再点「升级」。",
+                                code="manifest_missing")
                 try:
                     new = validate_manifest(payload.get("manifest") or {})
                 except ManifestError as exc:
                     return _manifest_error(handler, exc)
-                if not _consume_plan(uid, "upgrade", payload.get("plan_token"), new, mid):
-                    return _bad(handler, 400, "预览已过期，请重新预览再升级", code="plan_required")
+                plan_state = _consume_plan_detail(uid, "upgrade", payload.get("plan_token"), new, mid)
+                if plan_state != "ok":
+                    text, code = _PLAN_ERROR_TEXT.get(plan_state,
+                                                     ("预览凭证无效，请重新预览", "plan_required"))
+                    return _bad(handler, 400, text, code=code)
                 current = store.get_module(uid, mid)
                 if not current:
                     return _bad(handler, 404, "模块不存在", code="not_found")
