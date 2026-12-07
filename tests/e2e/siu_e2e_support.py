@@ -56,7 +56,7 @@ def prepare_appdir() -> Path:
         src = BACKEND / name
         if src.exists():
             shutil.copy2(src, d / name)
-    for pkg in ("siu_memory", "siu_context", "siu_understanding", "siu_studio", "icons"):
+    for pkg in ("siu_memory", "siu_context", "siu_understanding", "siu_studio", "studio_ui", "icons"):
         src = BACKEND / pkg
         if src.exists():
             shutil.copytree(src, d / pkg, ignore=shutil.ignore_patterns("__pycache__"))
