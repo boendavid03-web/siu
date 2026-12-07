@@ -163,7 +163,7 @@ class StudioStore:
 
     def update_module(self, uid: str, mid: str, manifest: dict) -> dict | None:
         normalized = validate_manifest(manifest)
-        new_version = normalized["version"]
+        requested_version = normalized["version"]
         try:
             with self._connect() as conn:
                 row = conn.execute(
@@ -176,11 +176,19 @@ class StudioStore:
 
                 old_version = row["current_version"]
                 old_manifest = json.loads(row["manifest_json"])
-                if new_version == old_version:
+                if requested_version == old_version:
                     raise ValueError("version_must_change")
 
                 now = _now()
-                # 先把旧状态写为版本快照（非破坏），再写入新版本快照
+                # 回滚到旧版本后再升级：请求号可能已被历史版本占用，避让到一个
+                # 未被不同内容占用的新版本号；旧版本行原样保留，可作历史查看。
+                new_version = self._archive.free_version(
+                    conn, uid, mid, requested_version, normalized)
+                if new_version != requested_version:
+                    normalized["version"] = new_version
+
+                # 先把旧状态写为版本快照（非破坏，已存在且一致则幂等），
+                # 再写入新版本快照；快照不可变，冲突会抛 VersionSnapshotConflictError。
                 self._archive.snapshot(uid, mid, old_version, old_manifest,
                                         created_at=row["created_at"], conn=conn)
                 self._archive.snapshot(uid, mid, new_version, normalized,

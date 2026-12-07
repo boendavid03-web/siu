@@ -17,7 +17,10 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from siu_studio.versions import VersionArchive  # noqa: E402
+from siu_studio.versions import (  # noqa: E402
+    VersionArchive,
+    VersionSnapshotConflictError,
+)
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS studio_modules (
@@ -89,12 +92,43 @@ class TestVersionArchive(unittest.TestCase):
         self.assertTrue(by_version["0.2.0"]["is_current"])
         self.assertEqual(self.archive.current(self.uid, self.mid), "0.2.0")
 
-    def test_snapshot_overwrite_same_version_keeps_one_row(self):
-        self.archive.snapshot(self.uid, self.mid, "0.1.0", _manifest("0.1.0", "A"))
-        self.archive.snapshot(self.uid, self.mid, "0.1.0", _manifest("0.1.0", "A2"))
-        self._seed_module("0.1.0", _manifest("0.1.0", "A2"))
+    def test_snapshot_same_manifest_is_idempotent_one_row(self):
+        # 同三元组重复快照相同 manifest → 幂等，库里只有一行，内容不变写。
+        manifest = _manifest("0.1.0", "A")
+        self.archive.snapshot(self.uid, self.mid, "0.1.0", manifest)
+        self.archive.snapshot(self.uid, self.mid, "0.1.0", manifest)
+        self._seed_module("0.1.0", manifest)
         versions = self.archive.list_versions(self.uid, self.mid)
         self.assertEqual(len(versions), 1)
+        self.assertEqual(
+            self.archive.get_snapshot(self.uid, self.mid, "0.1.0")["note"], "A")
+
+    def test_snapshot_conflict_rejects_and_keeps_original(self):
+        # 同三元组快照不同 manifest → 抛自定义异常，库中原内容不得被改写。
+        original = _manifest("0.1.0", "A")
+        changed = _manifest("0.1.0", "A2")
+        self.archive.snapshot(self.uid, self.mid, "0.1.0", original)
+        with self.assertRaises(VersionSnapshotConflictError) as ctx:
+            self.archive.snapshot(self.uid, self.mid, "0.1.0", changed)
+        self.assertEqual(ctx.exception.version, "0.1.0")
+        self.assertTrue(ctx.exception.reason)
+        stored = self.archive.get_snapshot(self.uid, self.mid, "0.1.0")
+        self.assertEqual(stored["note"], "A")
+
+    def test_free_version_avoids_occupied_number(self):
+        self.archive.snapshot(self.uid, self.mid, "0.1.0",
+                              _manifest("0.1.0", "A"))
+        self.archive.snapshot(self.uid, self.mid, "0.1.1",
+                              _manifest("0.1.1", "B"))
+        with self.connect() as conn:
+            # 0.1.1 已被不同内容占用 → 避让到 0.1.2
+            free = self.archive.free_version(
+                conn, self.uid, self.mid, "0.1.1", _manifest("0.1.1", "C"))
+            self.assertEqual(free, "0.1.2")
+            # 内容与既有快照一致 → 原号幂等可用
+            same = self.archive.free_version(
+                conn, self.uid, self.mid, "0.1.1", _manifest("0.1.1", "B"))
+            self.assertEqual(same, "0.1.1")
 
     def test_rollback_restores_pointer_and_keeps_history(self):
         manifest_a = _manifest("0.1.0", "A")
@@ -134,6 +168,15 @@ class TestVersionArchive(unittest.TestCase):
         self.assertEqual(self.archive.list_versions(other, self.mid), [])
         self.assertIsNone(self.archive.current(other, self.mid))
         self.assertIsNone(self.archive.rollback(other, self.mid, "0.1.0"))
+
+    def test_cross_user_same_version_id_isolated(self):
+        # 跨账号即使 version id / module_id 相同，快照也互不覆盖、互不读取。
+        self.archive.snapshot("u_a", self.mid, "0.1.0", _manifest("0.1.0", "A"))
+        self.archive.snapshot("u_b", self.mid, "0.1.0", _manifest("0.1.0", "B"))
+        self.assertEqual(
+            self.archive.get_snapshot("u_a", self.mid, "0.1.0")["note"], "A")
+        self.assertEqual(
+            self.archive.get_snapshot("u_b", self.mid, "0.1.0")["note"], "B")
 
     def test_missing_module_returns_empty_and_none(self):
         self.assertEqual(self.archive.list_versions(self.uid, "no-such"), [])

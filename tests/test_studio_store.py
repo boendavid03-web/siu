@@ -2,6 +2,7 @@
 """StudioStore 存储层单测：全部使用 tempfile 临时 db，绝不触碰仓库真实数据。"""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -15,12 +16,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from siu_studio import ManifestError, StudioStore  # noqa: E402
 
 
-def _manifest(version: str = "0.1.0", mid: str = "paper-manager") -> dict:
+def _manifest(version: str = "0.1.0", mid: str = "paper-manager",
+              description: str = "") -> dict:
     return {
         "id": mid,
         "name": "科研论文管理",
         "version": version,
         "kind": "list",
+        "description": description,
         "schema": {
             "entity": "paper",
             "label": "论文",
@@ -128,6 +131,34 @@ class TestStudioStore(unittest.TestCase):
         versions = self.store.list_versions(self.uid_a, "paper-manager")
         self.assertEqual(len(versions), 2)
 
+    def test_rollback_then_upgrade_picks_free_version_and_keeps_old(self):
+        # 回滚 V1 → 再改功能：请求号撞到历史 V2 时必须避让到新号，
+        # 旧 V2 快照原样保留、可读回，不得被新内容覆盖。
+        self.store.create_module(
+            self.uid_a, _manifest("0.1.0", description="V1"))
+        v2 = self.store.update_module(
+            self.uid_a, "paper-manager",
+            _manifest("0.1.1", description="V2"))
+        self.assertEqual(v2["version"], "0.1.1")
+
+        rolled = self.store.rollback(self.uid_a, "paper-manager", "0.1.0")
+        self.assertEqual(rolled["version"], "0.1.0")
+
+        again = self.store.update_module(
+            self.uid_a, "paper-manager",
+            _manifest("0.1.1", description="V2-prime"))
+        self.assertIsNotNone(again)
+        self.assertNotEqual(again["version"], "0.1.1")
+        self.assertEqual(again["version"], "0.1.2")
+
+        # 旧 V2 原始 manifest 仍能读回，未被 V2-prime 覆盖
+        stored_v2 = self._raw_version_manifest(
+            self.uid_a, "paper-manager", "0.1.1")
+        self.assertEqual(stored_v2["description"], "V2")
+        versions = {v["version"] for v in
+                    self.store.list_versions(self.uid_a, "paper-manager")}
+        self.assertEqual(versions, {"0.1.0", "0.1.1", "0.1.2"})
+
     # ---------------------------------------------------------- 记录 CRUD
 
     def test_record_crud_pagination_and_search(self):
@@ -183,6 +214,17 @@ class TestStudioStore(unittest.TestCase):
             return conn.execute(
                 f"SELECT COUNT(*) FROM {table} WHERE user_id = ? AND module_id = ?",
                 (uid, mid)).fetchone()[0]
+        finally:
+            conn.close()
+
+    def _raw_version_manifest(self, uid: str, mid: str, version: str) -> dict | None:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT manifest_json FROM studio_versions "
+                "WHERE user_id = ? AND module_id = ? AND version = ?",
+                (uid, mid, version)).fetchone()
+            return json.loads(row[0]) if row else None
         finally:
             conn.close()
 
@@ -243,6 +285,36 @@ class TestStudioStore(unittest.TestCase):
         # A 自己的数据完好
         own = self.store.list_records(self.uid_a, "paper-manager")
         self.assertEqual(own["total"], 1)
+
+    def test_cross_user_version_snapshots_isolated(self):
+        # 跨账号同 module_id / 同 version id：各自快照互不覆盖、互不读取。
+        self.store.create_module(
+            self.uid_a, _manifest("0.1.0", description="A-V1"))
+        self.store.update_module(
+            self.uid_a, "paper-manager",
+            _manifest("0.1.1", description="A-V2"))
+
+        self.store.create_module(
+            self.uid_b, _manifest("0.1.0", description="B-V1"))
+        v2_b = self.store.update_module(
+            self.uid_b, "paper-manager",
+            _manifest("0.1.1", description="B-V2"))
+        self.assertEqual(v2_b["version"], "0.1.1")
+
+        a_v2 = self._raw_version_manifest(
+            self.uid_a, "paper-manager", "0.1.1")
+        b_v2 = self._raw_version_manifest(
+            self.uid_b, "paper-manager", "0.1.1")
+        self.assertEqual(a_v2["description"], "A-V2")
+        self.assertEqual(b_v2["description"], "B-V2")
+        self.assertEqual(
+            {v["version"] for v in
+             self.store.list_versions(self.uid_a, "paper-manager")},
+            {"0.1.0", "0.1.1"})
+        self.assertEqual(
+            {v["version"] for v in
+             self.store.list_versions(self.uid_b, "paper-manager")},
+            {"0.1.0", "0.1.1"})
 
 
 if __name__ == "__main__":
