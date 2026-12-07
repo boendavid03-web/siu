@@ -1,3 +1,5 @@
+> ⚠ 本文件是开发期草案，已被 `docs/studio/CONTRACT.md`（v2.3-frozen）取代；以冻结版为准。
+
 # SIU 2.3 Studio · 接口契约（并行开发的唯一合流基准）
 
 > 本文件由集成线维护，**只有集成线能改**。其他线按此契约写代码，不要修改本文件。
@@ -249,3 +251,4 @@ E2E 会直接用 CDP `document.querySelector('#siuStudioInstall').click()`，所
 2. `python tests/e2e/e2e_2_1.py`、`e2e_2_2.py` 不回归（原 34 条断言）。
 3. `python tests/e2e/e2e_2_3.py` 跑通：创建 → 录入 → 刷新仍在 → 改字段 → 升级 → 旧数据仍可读 → 回滚 → 再升级。
 4. 绝不触碰 8787 实例与真实数据目录。
+
