@@ -13,10 +13,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
+from typing import Callable, Optional
 
 from .manifest import ManifestError, manifest_diff, validate_manifest
 from .store import StudioStore
@@ -180,7 +183,10 @@ def _summary(module: dict) -> dict:
 
 
 def _resolve_manifest(payload: dict) -> dict:
-    """请求体里可以直接给 manifest，也可以给一句 description。"""
+    """请求体里可以直接给 manifest，也可以给一句 description。
+
+    （保留给既有调用方；preview 路由已走下方带 LLM 注入的新流程。）
+    """
     raw = payload.get("manifest")
     if isinstance(raw, dict):
         return validate_manifest(raw)
@@ -191,6 +197,133 @@ def _resolve_manifest(payload: dict) -> dict:
         return validate_manifest(studio_nl.describe_to_manifest(
             desc, kind_hint=payload.get("kind")))
     raise ManifestError("自然语言生成模块不可用（nl 模块缺失）")
+
+
+# --------------------------------------------------------------------------- #
+# Studio LLM 受控注入（P1 最小可用版）
+#
+# 护栏（缺一不可）：
+# - 显式开关 ``SIU_STUDIO_LLM=1`` 才允许出站；开关关闭时 callable=None，
+#   行为与旧版完全一致（模板 / 规则降级，不报错、不打任何付费接口）。
+# - 默认**不带私人上下文**：出站 body 只有一条 user 消息（prompt 本身），
+#   不拼记忆、画像、历史对话。
+# - 超时 ``SIU_STUDIO_LLM_TIMEOUT``（默认 20s）；单次预算上限
+#   ``SIU_STUDIO_LLM_MAX_TOKENS``（默认 512）。
+# - 调用异常 / 产出非法由 generator / editor 降级到模板 / 规则；这里只记录、归因。
+# --------------------------------------------------------------------------- #
+
+_LLM_SWITCH_ENV = "SIU_STUDIO_LLM"
+_LLM_TIMEOUT_DEFAULT = 20.0
+_LLM_MAX_TOKENS_DEFAULT = 512
+
+
+def _env_flag(name: str) -> bool:
+    return str(os.environ.get(name) or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _studio_llm_config() -> Optional[dict]:
+    """取模型配置；未授权 / 未配齐 / 远程无密钥时返回 None（拒绝构造出站客户端）。"""
+    if not _env_flag(_LLM_SWITCH_ENV):
+        return None
+    base_url = str(os.environ.get("SIU_LLM_BASE_URL") or "").strip().rstrip("/")
+    model = str(os.environ.get("SIU_LLM_MODEL") or "").strip()
+    if not base_url or not model:
+        return None
+    provider = str(os.environ.get("SIU_LLM_PROVIDER") or "").strip().lower()
+    api_key = str(os.environ.get("SIU_LLM_API_KEY")
+                  or os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+    host = urllib.parse.urlparse(base_url).hostname or ""
+    local_host = host in ("127.0.0.1", "localhost", "::1")
+    # 远程付费端点没有密钥 → 绝不出站；本地（ollama / 回环）允许无 key。
+    if not api_key and provider != "ollama" and not local_host:
+        return None
+    try:
+        timeout = float(os.environ.get("SIU_STUDIO_LLM_TIMEOUT") or _LLM_TIMEOUT_DEFAULT)
+    except ValueError:
+        timeout = _LLM_TIMEOUT_DEFAULT
+    try:
+        max_tokens = int(os.environ.get("SIU_STUDIO_LLM_MAX_TOKENS")
+                         or _LLM_MAX_TOKENS_DEFAULT)
+    except ValueError:
+        max_tokens = _LLM_MAX_TOKENS_DEFAULT
+    return {"base_url": base_url, "model": model, "api_key": api_key,
+            "provider": provider, "timeout": timeout, "max_tokens": max_tokens}
+
+
+def _build_studio_llm(cfg: Optional[dict]) -> tuple[Optional[Callable[[str], str]], dict]:
+    """构造 ``(callable, recorder)``；``cfg=None`` 时返回 ``(None, 空 recorder)``。"""
+    recorder: dict = {"attempts": 0, "called": False, "last_reply": "", "error": ""}
+    if cfg is None:
+        return None, recorder
+
+    def callable(prompt: str) -> str:
+        recorder["attempts"] += 1
+        # 护栏：出站只带这一条 prompt，不附加记忆 / 画像 / 历史。
+        body = {
+            "model": cfg["model"],
+            "stream": False,
+            "temperature": 0,
+            "max_tokens": cfg["max_tokens"],
+            "messages": [{"role": "user", "content": str(prompt or "")}],
+        }
+        headers = {"Content-Type": "application/json"}
+        if cfg["api_key"]:
+            headers["Authorization"] = "Bearer " + cfg["api_key"]
+        req = urllib.request.Request(
+            cfg["base_url"] + "/chat/completions",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
+                data = json.loads(resp.read().decode("utf-8") or "{}")
+            reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            recorder["called"] = True
+            recorder["last_reply"] = str(reply)
+            return str(reply)
+        except Exception as exc:  # noqa: BLE001 交回 generator/editor 走降级
+            recorder["error"] = "%r" % exc
+            raise
+
+    return callable, recorder
+
+
+def _attribute_origin(result: dict, recorder: dict, *, mode: str) -> str:
+    """判断 manifest 来自 ``llm`` / 模板 / 规则。
+
+    - ``mode="preview"`` 兜底标签 ``template``；``mode="revise"`` 兜底标签 ``rule``。
+    - 模型被采纳的判据：最后一次回复能解析出合法 manifest，且核心结构与结果一致。
+    """
+    if not recorder["called"]:
+        return "template" if mode == "preview" else "rule"
+    parsed: Optional[dict] = None
+    if studio_nl is not None:
+        try:
+            parsed = studio_nl.manifest_from_llm_text(recorder["last_reply"])
+        except Exception:  # noqa: BLE001
+            parsed = None
+    if parsed is None:
+        return "template" if mode == "preview" else "rule"
+    if _digest(parsed) == _digest(result):
+        return "llm"
+    # revise 会 bump 版本号（与时间戳），按核心结构比对
+    if mode == "revise":
+        keys = ("id", "kind", "board", "schema", "layout")
+        proj = lambda m: {k: m.get(k) for k in keys}  # noqa: E731
+        if _digest(proj(parsed)) == _digest(proj(result)):
+            return "llm"
+    return "template" if mode == "preview" else "rule"
+
+
+def _log_manifest_origin(route: str, origin: str, recorder: dict) -> None:
+    """出站 / 降级归因日志；stderr 不进响应，失败静默。"""
+    try:
+        line = "[studio] manifest_by=%s attempts=%d route=%s" % (
+            origin, recorder.get("attempts", 0), route)
+        if recorder.get("error"):
+            line += " error=" + recorder["error"]
+        sys.stderr.write(line + "\n")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- 文件服务
@@ -250,17 +383,34 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
             payload, err = handler._json_body()
             if err:
                 return _bad(handler, 400, err, code="bad_request")
+            llm_callable, recorder = _build_studio_llm(_studio_llm_config())
             try:
-                manifest = _resolve_manifest(payload)
+                raw = payload.get("manifest")
+                if isinstance(raw, dict):
+                    # 请求体直接给 manifest：不经模型，也不做模板匹配。
+                    manifest = validate_manifest(raw)
+                    origin = "direct"
+                else:
+                    desc = str(payload.get("description") or "").strip()
+                    if not desc:
+                        raise ManifestError("请描述你要的功能，或提供模块定义")
+                    if studio_nl is None:
+                        raise ManifestError("自然语言生成模块不可用（nl 模块缺失）")
+                    manifest = studio_nl.describe_to_manifest(
+                        desc, llm=llm_callable, kind_hint=payload.get("kind"))
+                    origin = _attribute_origin(manifest, recorder, mode="preview")
             except ManifestError as exc:
                 return _manifest_error(handler, exc)
+            _log_manifest_origin("preview", origin, recorder)
             problems = _declaration_problems(manifest)
             if problems:
                 return _bad(handler, 400, "模块申请的权限超出允许范围",
                             code="install_rejected", errors=problems)
             token = _issue_plan(uid, "install", manifest)
             handler._json(200, {"ok": True, "manifest": manifest,
-                                "checks": _checks(manifest), "plan_token": token})
+                                "checks": _checks(manifest), "plan_token": token,
+                                "manifest_by": origin,
+                                "llm_attempts": recorder["attempts"]})
             return True
 
         # --- /studio/install
@@ -381,15 +531,21 @@ def handle(handler, path: str, method: str, uid: str = "") -> bool:
                 instruction = str(payload.get("instruction") or "").strip()
                 if not instruction:
                     return _bad(handler, 400, "请说清楚要怎么改", code="bad_request")
+                llm_callable, recorder = _build_studio_llm(_studio_llm_config())
                 try:
                     if studio_nl is None:
                         raise ManifestError("自然语言修改不可用（nl 模块缺失）")
-                    new = validate_manifest(studio_nl.revise_manifest(old, instruction))
+                    new = validate_manifest(studio_nl.revise_manifest(
+                        old, instruction, llm=llm_callable))
+                    origin = _attribute_origin(new, recorder, mode="revise")
                 except ManifestError as exc:
                     return _manifest_error(handler, exc)
+                _log_manifest_origin("revise", origin, recorder)
                 token = _issue_plan(uid, "upgrade", new, mid)
                 handler._json(200, {"ok": True, "manifest": new,
-                                    "diff": manifest_diff(old, new), "plan_token": token})
+                                    "diff": manifest_diff(old, new), "plan_token": token,
+                                    "manifest_by": origin,
+                                    "llm_attempts": recorder["attempts"]})
                 return True
 
             # --- 升级
