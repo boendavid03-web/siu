@@ -16,7 +16,7 @@ echo.
 
 rem ---- 1) 端口：本机已有 SIU 就复用；被别的程序占了就顺延 ----
 set "SIU_PICK="
-for /f "usebackq delims=" %%R in (`powershell -NoProfile -ExecutionPolicy Bypass -File "tools\siu_port_probe.ps1" -StartPort %SIU_PROXY_PORT%`) do set "SIU_PICK=%%R"
+for /f "usebackq delims=" %%R in (`python "tools\siu_port_probe.py" %SIU_PROXY_PORT%`) do set "SIU_PICK=%%R"
 if "%SIU_PICK%"=="NONE" goto portfail
 if "%SIU_PICK%"=="" goto portfail
 for /f "tokens=1,2" %%A in ("%SIU_PICK%") do (
@@ -51,7 +51,7 @@ rem ---- 3) 启动后端（SIU_DEMO=1 随进程环境传入）----
 start "SIU 演示模式（保持本窗口打开）" /min cmd /c "set SIU_DEMO=1&& python siu_deepseek_proxy.py & echo. & echo [SIU] 演示后端已退出，详见上方报错 & pause"
 
 rem ---- 4) 等待健康检查通过（最多约 30 秒）----
-powershell -NoProfile -ExecutionPolicy Bypass -File "tools\siu_wait_health.ps1" -Port %SIU_PROXY_PORT% -Seconds 30
+python "tools\siu_wait_health.py" %SIU_PROXY_PORT% 30
 if errorlevel 1 (
   echo [SIU] 后端健康检查超时：请查看那个最小化的「SIU 演示模式」窗口里的报错，或稍后手动访问 %SIU_URL%
   pause
