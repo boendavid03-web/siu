@@ -3,13 +3,20 @@
 > 适用分支：`feature/alpha-demo`（= Alpha 集成分支 + Studio 2.3.1 集成分支合并）
 > 硬约束：**不要动 127.0.0.1:8787**（那是长跑真实实例）。演示一律用隔离端口 + 临时目录。
 
+先设两个变量，后面所有命令都复用它（避免文档里写死个人绝对路径）：
+
+```powershell
+$repo = "$env:USERPROFILE\Desktop\SIU-lines\wt-demo"
+$py   = "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe"
+```
+
 ## 0. 三分钟自检（上台前跑）
 
 ```powershell
-cd C:\Users\DBY\Desktop\SIU-lines\wt-demo
-C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe -m unittest discover -s tests -p "test_*.py"
-C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe tests\e2e\e2e_2_3.py
-C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe tests\e2e\e2e_alpha_panel.py
+cd $repo
+& $py -m unittest discover -s tests -p "test_*.py"
+& $py tests\e2e\e2e_2_3.py
+& $py tests\e2e\e2e_alpha_panel.py
 ```
 
 期望：单测 `OK`（419 条）；两份 E2E 的 `== SUMMARY ==` 都是 `fail=0`。
@@ -19,18 +26,18 @@ C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe tests\e2e\e2e_al
 
 | 场景 | 用什么 | 说明 |
 |---|---|---|
-| 只演功能闭环 B（Studio） | `python tests\e2e\e2e_2_3.py` | 真实 Chromium 点击 + 真实 SQLite，全程 57 条断言 |
-| 只演交互+执行闭环 C（Alpha） | `python tests\e2e\e2e_alpha_panel.py` | 浮球面板真实点击，17 条断言 |
+| 只演功能闭环 B（Studio） | `& $py tests\e2e\e2e_2_3.py` | 真实 Chromium 点击 + 真实 SQLite，全程 57 条断言 |
+| 只演交互+执行闭环 C（Alpha） | `& $py tests\e2e\e2e_alpha_panel.py` | 浮球面板真实点击，17 条断言 |
 | 要自己手动点（临时起实例） | 见第 2 节 | 隔离端口，不碰 8787 |
 
 ## 2. 手动起一个隔离演示实例
 
 ```powershell
-cd C:\Users\DBY\Desktop\SIU-lines\wt-demo
+cd $repo
 $env:SIU_PROXY_PORT = "8899"
 $env:SIU_SINGLE_USER = "1"
-$env:SIU_ALPHA_DIR = "$env:TEMP\siu_demo_alpha"
-C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe siu_deepseek_proxy.py
+$env:SIU_ALPHA_DIR  = "$env:TEMP\siu_demo_alpha"
+& $py siu_deepseek_proxy.py
 ```
 
 浏览器打开 `http://127.0.0.1:8899/`（单用户模式直接进主界面，不需要登录）。
