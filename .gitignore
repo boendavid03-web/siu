@@ -127,3 +127,5 @@ _handoff/
 # ---- 2.3 Studio 运行时数据库（本地数据，不入库）----
 studio_data/
 
+# ---- Alpha 演示数据（多人格 / 待办演示，不入库）----
+alpha_demo/
