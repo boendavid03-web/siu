@@ -73,6 +73,17 @@ INCLUDE_DIRS = [
     "studio_ui", "siu_agent", "alpha_ui", "docs",
 ]
 
+# 必须以 CRLF 行尾入包的脚本（cmd.exe 解析 LF-only 的 .bat 会把 for/if 块截断，
+# 表现为“未找到 python”“'do' 不是内部或外部命令”这类假故障）。
+CRLF_SUFFIXES = {".bat", ".cmd", ".vbs"}
+
+# tools/ 默认整体排除（开发脚本不进包），但启动器 .bat 直接调用的运行时脚本必须入包，
+# 否则“解压即用”会假报“端口都被占用 / 健康检查超时”。
+ALLOWED_TOOL_FILES = {
+    "tools/siu_port_probe.py",
+    "tools/siu_wait_health.py",
+}
+
 # 做内容绝对路径扫描的文本类扩展名。
 TEXT_SCAN_SUFFIXES = {
     ".py", ".pyw", ".js", ".html", ".htm", ".md", ".txt", ".json",
@@ -123,6 +134,8 @@ def is_excluded_file(name: str) -> bool:
 
 def classify(rel_posix: str) -> tuple[bool, str]:
     """返回 (是否排除, 原因)。rel_posix 为相对仓库根的 POSIX 路径。"""
+    if rel_posix in ALLOWED_TOOL_FILES:
+        return False, ""
     parts = _segments(rel_posix)
     dirs, name = parts[:-1], parts[-1]
     for seg in dirs:
@@ -170,6 +183,12 @@ def collect_included() -> list[Path]:
             excluded, _ = classify(rel)
             if not excluded:
                 included.append(entry)
+
+    # 3) 启动器运行时依赖（tools/ 下个别脚本）
+    for rel in sorted(ALLOWED_TOOL_FILES):
+        p = ROOT / rel
+        if p.is_file():
+            included.append(p)
 
     return included
 
@@ -230,6 +249,28 @@ def preflight(included: list[Path]) -> list[str]:
 
     # 绝对用户路径扫描（路径 + 文本内容）。
     problems.extend(scan_abs_paths(included))
+    problems.extend(check_launcher_deps(included))
+    return problems
+
+
+# 启动器里引用的本地脚本：python "tools\xxx.py" -> tools/xxx.py
+LAUNCHER_REF_RE = re.compile(r"[\\/\"']((?:[\w\-.]+[\\/])+[\w\-.]+\.py)")
+
+
+def check_launcher_deps(included: list[Path]) -> list[str]:
+    """启动器 .bat 调用的本地脚本必须在包内，否则“解压即用”必然失败。"""
+    present = {f.relative_to(ROOT).as_posix() for f in included}
+    problems: list[str] = []
+    for f in included:
+        if f.suffix.lower() not in {".bat", ".cmd"}:
+            continue
+        text = f.read_text(encoding="utf-8", errors="ignore")
+        for ref in LAUNCHER_REF_RE.findall(text):
+            rel = ref.replace("\\", "/").lstrip("./")
+            if rel not in present:
+                problems.append(
+                    f"启动器依赖缺失: {f.name} 调用 {rel}，但该文件未入包"
+                )
     return problems
 
 
@@ -237,14 +278,55 @@ def preflight(included: list[Path]) -> list[str]:
 # 打包
 # ---------------------------------------------------------------------------
 
-def build_zip(included: list[Path], zip_path: Path) -> None:
+def _normalize_crlf(raw: bytes) -> bytes:
+    """把脚本行尾统一成 CRLF；保留原编码（UTF-16 BOM / UTF-8 / 其他按字节处理）。"""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+        fixed = text.replace("\r\n", "\n").replace("\n", "\r\n")
+        return fixed.encode("utf-16")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+        fixed = text.replace("\r\n", "\n").replace("\n", "\r\n")
+        return fixed.encode("latin-1")
+    fixed = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    return fixed.encode("utf-8")
+
+
+def _has_crlf(raw: bytes) -> bool:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", errors="ignore")
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1")
+    return "\r\n" in text
+
+
+def _write_entry(zf: zipfile.ZipFile, f: Path, arcname: str) -> bool:
+    """写入一个条目；脚本类文件强制 CRLF，返回是否做过行尾规范化。"""
+    if f.suffix.lower() in CRLF_SUFFIXES:
+        raw = f.read_bytes()
+        fixed = _normalize_crlf(raw)
+        zf.writestr(arcname, fixed)
+        return fixed != raw
+    zf.write(f, arcname=arcname)
+    return False
+
+
+def build_zip(included: list[Path], zip_path: Path) -> list[str]:
     if zip_path.exists():
         zip_path.unlink()
+    normalized: list[str] = []
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for f in included:
             rel = f.relative_to(ROOT).as_posix()
             arcname = f"{TOP_DIR}/{rel}"
-            zf.write(f, arcname=arcname)
+            if _write_entry(zf, f, arcname):
+                normalized.append(rel)
+    return normalized
 
 
 def main(argv: list[str]) -> int:
@@ -281,9 +363,12 @@ def main(argv: list[str]) -> int:
         return 0
 
     zip_path = ROOT / ZIP_NAME
-    build_zip(included, zip_path)
+    normalized = build_zip(included, zip_path)
+    for rel in normalized:
+        print(f"（已把行尾规范为 CRLF 入包：{rel}）")
+    print()
 
-    # 复核 zip 清单：禁带项不得出现。
+    # 复核 zip 清单：禁带项不得出现；脚本类文件必须是 CRLF。
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
         leaked: list[str] = []
@@ -295,6 +380,17 @@ def main(argv: list[str]) -> int:
         if leaked:
             print("!! zip 内发现禁带项，打包失败：")
             for item in leaked:
+                print("  - " + item)
+            zip_path.unlink(missing_ok=True)
+            return 1
+        bad_eol = [
+            name for name in names
+            if name.lower().endswith(tuple(CRLF_SUFFIXES))
+            and not _has_crlf(zf.read(name))
+        ]
+        if bad_eol:
+            print("!! zip 内脚本文件行尾不是 CRLF（cmd.exe 会误解析），打包失败：")
+            for item in bad_eol:
                 print("  - " + item)
             zip_path.unlink(missing_ok=True)
             return 1
