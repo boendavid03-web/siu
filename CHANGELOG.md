@@ -2,6 +2,48 @@
 
 格式：`日期 | 版本 | 范围 | 变更`。每条变更注明【实测】/【静态】/【未验证】。
 
+## 2026-12-07 ｜ v2.3.1 ｜ Studio 收口 + 4321 缺陷修复 + 分支整合
+
+### 分支整合（不覆盖 2.2.1）
+- 新建 `feature/siu-2.3.1-integration`，以 `origin/main@5e46e80` 为基，merge `feature/2.3-studio`（25 个 Studio 提交）。
+- 冲突一律保留 main 版：`siu_understanding/{__init__,answer_extractor,feedback}.py`、`siu_user_model.py`、`docs/SIU_2_2_*`；`tests/siu_test_support.py`、`tests/e2e/siu_e2e_support.py` 取并集（保留 main 结构 + 追加 `siu_studio`/`studio_ui` 复制项）。
+- 【实测】合并后 `unittest` 347 条全过；2.1 E2E 26/26、2.2 E2E 8/8，确认 2.2.1 的递归来源/预算原子预占/确认前复核均未丢失。
+
+### CI 隐私扫描：2 命中 → 0
+- `siu_studio/CONTRACT.md` 的本机 python 绝对路径改为版本 + `%LOCALAPPDATA%` 占位描述；`tests/e2e/e2e_2_3.py` 的 `regression_hint()` 改用 `sys.executable`。
+- 【实测】干净 clone 上 `tools/privacy_scan.py --strict` 0 命中、exit 0；`--history` 高危密钥 0 命中（未改写历史）。
+- CI 语法检查扩展到 `siu_context`、`siu_understanding`、`siu_studio` 与三个 Studio JS（`tools/js_syntax_check.py` 新增直接检查 `.js` 的能力）。
+
+### 回滚不再丢数据
+- `store.update_record()`：以当前 Manifest 的字段 key 集合为准，**库里已有但当前 Schema 不认识的键 = 历史遗留**，原样保留并写回；**请求体带来的未知键 = 外部输入**，仍然拒绝、不落库。
+- 【实测】真库单测 `test_rollback_update_preserves_legacy_unknown_field`（直读 `data_json` 断言字段仍在）、`test_external_unknown_field_not_persisted`；Chromium E2E `e2e_2_3.py` S11–S16：V1 建论文 → V2 加 `link` 写链接 → 回滚 V1 → 改标题 → 恢复 V2 → 链接仍在（57 条断言全过）。
+
+### PWA 缓存封堵
+- `sw.js`：`/studio/`、`/understanding/`、`/export/` 归入 network-only，`SW_VERSION=siu-pwa-v2.3.1-1`，`activate` 按白名单清旧 cache。
+- 后端 `Handler._json` 统一补 `Cache-Control: no-store`。
+- 【实测】新增 `tests/test_sw_cache_policy.py` 11 条（静态策略 + 隔离实例真实响应头 + 账号隔离接口级）；【未验证】浏览器级离线/登出/换账号四态未观测。
+
+### 版本历史不可变
+- `siu_studio/versions.py`：`INSERT OR REPLACE` → 纯 INSERT；同 `(user, module, version)` 内容一致幂等、不一致抛 `VersionSnapshotConflictError`；新增 `get_snapshot()`、`free_version()`；`store.update_module` 升级前避让已占用版本号。
+- 【实测】`test_studio_versions` 9 条 + `test_studio_store` 14 条：回滚 V1 后升级拿到新号、原 V2 manifest 读回未被覆盖。
+
+### 路由层受控注入真实 LLM（P1 最小版）
+- `SIU_STUDIO_LLM=1` + base_url/model/key 齐全才注入 callable；默认不带私人上下文；20s 超时、`max_tokens` 预算；失败降级模板；响应与日志带 `manifest_by`（`llm`/`template`/`rule`）。
+- 【实测】`tests/test_studio_llm_wiring.py` 5 条：真实 `POST /studio/preview` 上假模型被调用 1 次、响应 `manifest_by=llm`；关开关时 0 次。未做流式与真实模型质量评测。
+
+### 汇总
+- 【实测】`unittest discover` **370 条 OK**；`e2e_2_3.py` pass=57 fail=0；`e2e_2_1.py` 26/26；`e2e_2_2.py` 8/8；真实 8787 实例全程未停、未迁移、未读写。
+
+## 2026-12-05 ｜ v2.2.1+ ｜ 界面字号
+
+### 设置面板新增「字号」四档
+- `SIU对话原型.html`：`UI_DEFAULTS` 增加 `fontScale: 'm'`；新增 `SIU_FONT_ZOOM = { s: .9, m: 1, l: 1.1, xl: 1.22 }`、`siuFontScale()`、`siuApplyFontScale()`，由 `applyUI()` 统一生效。
+- 做法是整体 `zoom`（字与间距同比例），不做逐条改 font-size —— 固定行高的列表、弹窗不会被撑破。
+- 设置面板在「界面密度」下方新增一行：小 / 标准 / 大 / 特大，走既有 `[data-ui-set]` 通道，改完立即生效并写入 `siu_ui_v1`。
+- head 里的先行脚本同步读取 `fontScale`，刷新时不会先小后大；另支持 `?font=s|m|l|xl` 预览参数（只影响本次渲染，不写回偏好）。
+- 【实测】无头 Chrome 1440×900 对照：m 与 xl 两档渲染正常，弹窗按比例放大、无裁切，对照图 `验收截图\字号-对比-m-vs-xl.png`。
+- 【未验证】pywebview 桌面壳内长时间使用；`zoom` 在 Edge WebView2 下的滚动条宽度未单独核对。
+
 ## 2026-12-04 ｜ v2.2.1 ｜ 隐私闭环、递归来源、可恢复保存
 
 ### 独立审查 ChatGPT 修复分支

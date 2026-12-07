@@ -56,11 +56,12 @@ def prepare_appdir() -> Path:
         src = BACKEND / name
         if src.exists():
             shutil.copy2(src, d / name)
-    for pkg in ("siu_memory", "siu_context", "siu_understanding", "icons"):
+    for pkg in ("siu_memory", "siu_context", "siu_understanding",
+                "siu_studio", "studio_ui", "icons"):
         src = BACKEND / pkg
         if src.exists():
             shutil.copytree(src, d / pkg, ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("SIU对话原型.html", "sw.js", "manifest.webmanifest"):
+    for name in ("SIU对话原型.html", "sw.js", "manifest.webmanifest", "studio_ui.js"):
         src = FRONT / name
         if src.exists():
             shutil.copy2(src, d / name)
