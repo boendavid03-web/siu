@@ -6263,9 +6263,19 @@ h1, h2, h3, p, strong, small, li,
   };
 
   function modList(board) {
+    // 2.3 Studio：后端持久化的功能模块（manifest 驱动），tab key 用 st-<id> 与旧便签模块区分
+    var studioList = [];
+    try {
+      if (window.SIUStudio && SIUStudio.state && SIUStudio.state.loaded) {
+        studioList = SIUStudio.modulesForBoard(board).map(function (m) {
+          return { key: 'st-' + m.id, name: m.name, custom: false, studio: true, id: m.id };
+        });
+      }
+    } catch (e) { studioList = []; }
     return MOD_BUILTIN[board].map(function (p) { return { key: p[0], name: p[1], custom: false }; })
       .concat((uiPrefs.modules || []).filter(function (m) { return m.board === board; })
-        .map(function (m) { return { key: 'c-' + m.id, name: m.name, custom: true, id: m.id }; }));
+        .map(function (m) { return { key: 'c-' + m.id, name: m.name, custom: true, id: m.id }; }))
+      .concat(studioList);
   }
 
   function renderModTabs(board) {
@@ -6274,17 +6284,24 @@ h1, h2, h3, p, strong, small, li,
     const active = uiPrefs.activeTab[board];
     bar.innerHTML = modList(board).map(function (m) {
       return '<button class="siu-mod-tab' + (m.key === active ? ' active' : '') + '" data-mod-board="' + board + '" data-mod-key="' + m.key + '"' +
-        (m.custom ? ' data-mod-id="' + m.id + '"' : '') + '>' + escapeHtml(m.name) + '</button>';
-    }).join('') + '<button class="siu-mod-tab siu-mod-add" data-mod-add="' + board + '" title="加一个模块">＋</button>';
+        (m.custom ? ' data-mod-id="' + m.id + '"' : '') + (m.studio ? ' data-studio-tab="' + m.id + '"' : '') +
+        ' data-mod-tab-name="' + escapeHtml(m.name) + '">' + escapeHtml(m.name) + '</button>';
+    }).join('') + '<button class="siu-mod-tab siu-mod-add" data-mod-studio="' + board + '" title="用一句话做个功能">✦</button>' +
+      '<button class="siu-mod-tab siu-mod-add" data-mod-add="' + board + '" title="加一个模块">＋</button>';
   }
 
   function paneEl(board, key) {
     const prefix = board === 'work' ? 'siuWPane-' : 'siuLPane-';
     let el = document.getElementById(prefix + key);
-    if (!el && key.indexOf('c-') === 0) {
+    if (!el && (key.indexOf('c-') === 0 || key.indexOf('st-') === 0)) {
       el = document.createElement('div');
       el.className = 'siu-mod-pane hidden';
       el.id = prefix + key;
+      if (key.indexOf('st-') === 0) {
+        // 测试与调试用的稳定标识（studio_ui.js 只读不改）
+        el.setAttribute('data-studio-id', key.slice(3));
+        el.setAttribute('data-studio-board', board);
+      }
       const inner = document.querySelector('#view-' + board + ' .page-inner');
       if (inner) inner.appendChild(el);
     }
@@ -6301,6 +6318,15 @@ h1, h2, h3, p, strong, small, li,
     if (el) el.classList.remove('hidden');
     renderModTabs(board);
     if (key.indexOf('c-') === 0) renderCustomPane(board, key.slice(2));
+    if (key.indexOf('st-') === 0) {
+      // 2.3 Studio：manifest 驱动的真实界面，由 studio_ui.js 渲染
+      try {
+        if (window.SIUStudio) SIUStudio.renderPane(el, key.slice(3));
+      } catch (err) {
+        console.warn('[SIU Studio] 渲染失败', err);
+        if (el) el.textContent = '这个功能模块渲染失败，可到「✦」里回滚旧版本。';
+      }
+    }
     if (key === 'sched') renderWeekGrid();
     if (key === 'proj') renderProjPane();
     if (key === 'habit') renderHabitPane();
@@ -6380,6 +6406,11 @@ h1, h2, h3, p, strong, small, li,
     const tab = e.target.closest('.siu-mod-tab');
     if (tab) {
       if (tab.dataset.modAdd) { openAddModule(tab.dataset.modAdd); return; }
+      if (tab.dataset.modStudio) {
+        if (window.SIUStudio) SIUStudio.openStudio();
+        else toast('功能工坊还在加载，稍等一下');
+        return;
+      }
       activateModPane(tab.dataset.modBoard, tab.dataset.modKey);
       return;
     }
@@ -9460,6 +9491,21 @@ h1, h2, h3, p, strong, small, li,
       renderModTabs('work'); renderModTabs('life');
       activateModPane('work', uiPrefs.activeTab.work || 'task');
       activateModPane('life', uiPrefs.activeTab.life || 'habit');
+      // 2.3 Studio：studio_ui.js 是外链脚本，可能比本段晚就绪；就绪后拉一次模块列表再重建 tab
+      (function waitStudio(tries) {
+        if (window.SIUStudio) {
+          SIUStudio.onModulesChanged = function () {
+            renderModTabs('work'); renderModTabs('life');
+          };
+          try {
+            SIUStudio.refresh().then(function () {
+              renderModTabs('work'); renderModTabs('life');
+            }).catch(function () { /* 后端未就绪时静默 */ });
+          } catch (err) { /* 旧页面残留，忽略 */ }
+          return;
+        }
+        if (tries > 0) setTimeout(function () { waitStudio(tries - 1); }, 200);
+      })(30);
     })();
     setInterval(refreshTaskRadar, 60000);
     // 每日推送：页面加载 5 秒后拉一次后端队列，之后每 30 秒拉一次并 ack
@@ -10734,5 +10780,7 @@ h1, h2, h3, p, strong, small, li,
     }
   })();
   </script>
+  <!-- 2.3 Studio 功能工坊：manifest 驱动的动态界面渲染器（后端 /studio/ui.js 提供） -->
+  <script src="/studio/ui.js"></script>
 </body>
 </html>
