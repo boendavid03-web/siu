@@ -162,3 +162,48 @@
 | 工具执行超时 | `ToolResult(ok=False, error_code=500, error_message="timeout")` |
 | 工具内部异常 | `ToolResult(ok=False, error_code=500, error_message=摘要)`；不向前端泄漏堆栈与本地路径 |
 | 调度超并发/步数预算 | 429；在调度层拒绝排队中的实例，在跑实例不受影响 |
+
+## 9. Day2 实现状态（2026-12-07）
+
+> 本节记录 Day2 最小可演示闭环的落地范围。代码对应 `siu_agent/runtime.py`、
+> `alpha_ui/runtime.js`，smoke 在 `tests/test_runtime_engine.py`。
+
+### 9.1 已落地（本批降级 MVP）
+
+- **工具（1 只读 + 1 写）**
+  - 只读：`read_todos`（读注入目录下的 `todos.json`）。
+  - 写：`write_todo`（写一条 `pending` 待办；必须带 `confirmation_id` 或参数内
+    `confirm_token`，缺凭证直接 403 `confirmation_required`，**绝不落盘**）。
+- **规划**：`RuntimeEngine.plan(task, available_tools)` 返回步骤清单；未注入时走
+  关键词规则降级，可注入 `plan_llm` callable 替换；模块内不直连真实模型。
+- **统一调度入口**：`dispatch(call)` 依次做形状校验（400）、查册（404）、
+  幂等键缓存回放（同键重复调用返回上次结果，不二次执行）、确认闸门、
+  超时执行（`min(spec, budget)`）、输出截断，并写审计记录。
+- **审计记录**：每次调用落一条 `RuntimeCallRecord`，字段含 `tool_name` /
+  `arguments_summary`（同义 `arguments_digest`）/ `duration_ms`（同义
+  `elapsed_ms`）/ `status` / `confirmed` / `result_code` / `confirmation_id`。
+- **最小 UI**：`window.SIURuntime.renderInto(container, data)` 渲染计划步骤、
+  每步结果、待确认写入按钮；只做渲染与本地事件，**不发起 fetch / XHR**。
+- **smoke**：`tests/test_runtime_engine.py` 共 8 条，含一条端到端
+  （一句话任务 → 规划 → 顺序只读 → 方案文本 → 确认 → 写待办）。
+
+### 9.2 仍是纸上条款（本批未实现）
+
+- **HTTP 路由**：§2 的 `/alpha/runtime/call`、`/alpha/runtime/run`、
+  `/alpha/runtime/tools`、`/alpha/runtime/audit/{call_id}` **未接 HTTP 路由，
+  等集成线接线**；当前没有任何网络入口指向本包，也未在 `siu_deepseek_proxy.py`
+  注册。
+- 其余只读工具（课表 / 记忆 / 目标 / 文件 / Studio 记录）本批未进入演示闭环；
+  数据源预留 `RuntimeBindings` 注入位，后续按 §4.1 注册。
+- 多人格并行调度、排队与并发/步数预算的执行口径（§6）；`run_many` 目前为顺序执行。
+- 确认状态机 `pending → confirmed → done` 的持久化、确认 ID 与
+  `call_id/persona_id/user_id` 绑定校验（§5.2）。
+- 高危操作 24h 记住选择、写操作撤销栈/回滚、审计 JSONL 落盘与独立回放脚本（§7.2）。
+- 429 限流策略；真实模型规划接入；参数 schema 强校验（当前仅形状校验）。
+
+### 9.3 未接线清单
+
+- 未改 `siu_deepseek_proxy.py`、`SIU对话原型.html`、`siu_memory/`、
+  `siu_user_model.py`、`siu_studio/`。
+- 未连真实记忆库 / 画像库 / Studio 库；测试只读临时目录自造 fixture，
+  不读取 `user_states/` 真实数据。
