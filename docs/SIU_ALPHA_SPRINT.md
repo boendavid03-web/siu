@@ -26,6 +26,22 @@
 - 五天内任何"看起来像功能"的入口，如果没有后端接线，一律在本表写「未实现」，不许造假按钮、假数据页。
 - 单人独占文件：`siu_deepseek_proxy.py`、`SIU对话原型.html` 只允许集成线改。
 
+## Day1（2026-12-07 晚）完成状态
+
+| 事项 | 状态 | 证据 |
+|---|---|---|
+| CI 隐私扫描 2 命中 → 0 | ✅ 完成 | `ef0e01e`；干净 clone `privacy_scan --strict` exit 0；历史高危密钥 0 |
+| 与 main 集成分支 | ✅ 完成 | `feature/siu-2.3.1-integration`（基 `origin/main@5e46e80`，merge Studio）；PR #2 → develop |
+| 回滚不丢历史字段 | ✅ 完成 | `cf6e78a`；真库单测 2 条 + Chromium E2E S11–S16；E2E 57 断言 fail=0 |
+| SW 私有接口 network-only | ✅ 完成（策略级） | `180a68a`；`test_sw_cache_policy.py` 11 条；浏览器四态**未验证** |
+| 版本历史不可变 | ✅ 完成 | `faa55ab`；`test_studio_versions` 9 条 + `test_studio_store` 14 条 |
+| LLM 路由注入（最小版） | ✅ 完成 | `2efbd24`；`test_studio_llm_wiring.py` 5 条，证据来自真实 `POST /studio/preview` |
+| P1 契约细校验 | ⛔ 未完成（主动放弃） | 与"今晚只收口"冲突，改排 Day3–4 |
+| 两份 Alpha 契约 + 空实现 | ✅ 完成 | `d52561a`（`docs/alpha/PERSONA_CONTRACT.md`、`RUNTIME_CONTRACT.md`、`siu_agent/`） |
+| 6 条 alpha 分支 | ✅ 完成 | 均自 `origin/main@5e46e80` 建线并推送 |
+
+**Demo B 可演性**：`python tests/e2e/e2e_2_3.py` 以真实 Chromium 点击 + 真实 SQLite 跑完整条链路（一句话建模块 → 预览 → 安装 → 录数据 → 自然语言改 → 升级 → 回滚 → 数据还在），57 条断言 fail=0。
+
 ## 三条演示闭环（所有实现的验收锚点）
 
 - **A 认知**：对话 → 提取记忆 → 主动提问 → 更新画像 → 用户可纠正 → 后续回答体现。
