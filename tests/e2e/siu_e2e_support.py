@@ -56,7 +56,7 @@ def prepare_appdir() -> Path:
         src = BACKEND / name
         if src.exists():
             shutil.copy2(src, d / name)
-    for pkg in ("siu_memory", "siu_context", "siu_understanding", "icons"):
+    for pkg in ("siu_memory", "siu_context", "siu_understanding", "siu_agent", "alpha_ui", "icons"):
         src = BACKEND / pkg
         if src.exists():
             shutil.copytree(src, d / pkg, ignore=shutil.ignore_patterns("__pycache__"))
@@ -89,6 +89,7 @@ class Backend:
             "SIU_LLM_BASE_URL": self.llm_base,
             "SIU_LLM_MODEL": "mock-model",
             "SIU_LLM_API_KEY": "mock-key",
+            "SIU_ALPHA_DIR": str(self.appdir / "alpha_demo"),
             "PYTHONIOENCODING": "utf-8",
         })
         fh = open(self.log, "a", encoding="utf-8")

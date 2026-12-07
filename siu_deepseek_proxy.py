@@ -3551,6 +3551,26 @@ _PUBLIC_GET = {"/", "/health", "/auth/me", "/auth/accounts", "/manifest.webmanif
 _PUBLIC_GET_PREFIXES = ("/icons/", "/avatars/")
 _PUBLIC_POST = {"/auth/validate-invite", "/auth/register", "/auth/login", "/auth/logout", "/shutdown"}
 
+# ---------- Alpha（Persona / Agent Runtime）：可选包，导入失败静默降级 ----------
+try:  # pragma: no cover - 环境相关
+    from siu_agent import routes as _alpha_routes
+except Exception:  # noqa: BLE001
+    _alpha_routes = None
+
+
+def _alpha_handle(handler, path: str, method: str, user=None) -> bool:
+    """把 /alpha* 交给 siu_agent.routes；任何异常都不影响主流程。"""
+    if _alpha_routes is None or not path.startswith("/alpha"):
+        return False
+    try:
+        return bool(_alpha_routes.handle(handler, path, method, user))
+    except Exception as exc:  # noqa: BLE001
+        try:
+            handler._json(500, {"ok": False, "error": "Alpha 处理失败: %s" % exc, "code": "internal"})
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
 
 def _first_account_id() -> str:
     """兼容单账号历史数据：无 user_id 的旧推送/旧记录归属第一个本地账号。"""
@@ -4232,6 +4252,9 @@ class Handler(BaseHTTPRequestHandler):
             if not _session_user(self.headers) and not (path == "/push/queue" and self._tray_mode()):
                 self._json(401, {"ok": False, "error": "请先登录"})
                 return
+        # ---------- Alpha：Persona / Agent Runtime（独立包转交，失败静默降级）----------
+        if _alpha_handle(self, path, "GET", _session_user(self.headers)):
+            return
         if path == "/":
             try:
                 data = PROTOTYPE_HTML.read_bytes()
@@ -4661,6 +4684,9 @@ class Handler(BaseHTTPRequestHandler):
         # 统一鉴权闸门：除注册/登录/登出/本机退出外，所有写接口都必须带有效会话。
         if path not in _PUBLIC_POST and not _session_user(self.headers):
             self._json(401, {"ok": False, "error": "请先登录"})
+            return
+        # ---------- Alpha：Persona / Agent Runtime（独立包转交，失败静默降级）----------
+        if _alpha_handle(self, path, "POST", _session_user(self.headers)):
             return
         if path == "/shutdown":
             # 仅本机使用：先回应，再退出进程；是否允许重启由看门狗的 pause 标志决定。

@@ -622,9 +622,32 @@ def _registry_has(registry: ToolRegistry, name: str) -> bool:
         return False
 
 
+def _record_titles(items: Any) -> Optional[str]:
+    """列表型结果里若每条都有 title，就拼成人类可读摘要；否则返回 None。"""
+    if not isinstance(items, (list, tuple)):
+        return None
+    if not items:
+        return "（空）"
+    titles = [str(x.get("title")) for x in items if isinstance(x, dict) and x.get("title")]
+    if len(titles) != len(items):
+        return None
+    return "共 %d 条：%s" % (len(titles), "、".join(titles[:5]))
+
+
 def _preview(output: Any) -> str:
     if output is None:
         return "（空）"
     if isinstance(output, dict):
+        # 常见形态 {"todos": [...]}：直接展示条目，而不是原始 JSON
+        if len(output) == 1:
+            key, val = next(iter(output.items()))
+            titles = _record_titles(val)
+            if titles:
+                return "%s %s" % (key, titles)
         return json.dumps(output, ensure_ascii=False)[:200]
+    titles = _record_titles(output)
+    if titles:
+        return titles
+    if isinstance(output, (list, tuple)):
+        return json.dumps(list(output), ensure_ascii=False)[:200]
     return str(output)[:200]
