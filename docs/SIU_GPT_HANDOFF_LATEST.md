@@ -1,5 +1,17 @@
 # SIU GPT Handoff · 最新
 
+## 2.3.1（当前，2026-12-07）
+
+- 分支：`feature/siu-2.3.1-integration`（PR #2 → `develop`，**未合并 main**，等确认）
+- 基座：`origin/main@5e46e80`（2.2.1 之后）+ merge `feature/2.3-studio@f85b5d9`
+- 状态：Studio 全量已并入，4 个 P0 缺陷修复，LLM 路由注入最小版完成
+- 本地实测：`unittest` **370 OK**；`e2e_2_3.py` **57 断言 fail=0**；跨账号隔离 **10/10**；2.1 回归 **26/26**；2.2 回归 **8/8**
+- 真实 8787 实例：**未停、未迁移、未读写**
+- 未完成（如实）：契约细校验（entity 正则/label 长度/字段数/enum 去重/default 类型/max_len/timeline.date_field/组件必需字段）；SW 浏览器四态未验证；LLM 无流式、无真实模型评测
+- 发布报告：`docs/SIU_2_3_1_RELEASE_REPORT.md`；产品线看板：`docs/SIU_ALPHA_SPRINT.md`
+
+## 2.2.1（历史）
+
 - 更新时间：2026-12-04
 - 当前集成分支：`feature/siu-2.2.1-integration`
 - 集成分支基座：2.2 最终树 `d050733`

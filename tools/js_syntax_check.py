@@ -42,10 +42,10 @@ def check_html(path: Path, node: str) -> list[str]:
     return errors
 
 
-def check_js(path: Path, node: str) -> list[str]:
-    """直接检查一个 .js 文件（无构建步骤的前端脚本）。"""
-    res = subprocess.run([node, "--check", str(path)], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace")
+def check_js_file(path: Path, node: str) -> list[str]:
+    """直接对一个 .js 文件做语法检查（不执行、只解析）。"""
+    res = subprocess.run([node, "--check", str(path)],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         first = (res.stderr or "").strip().splitlines()[:3]
         return ["%s: %s" % (path.name, " | ".join(first))]
@@ -65,7 +65,7 @@ def main(argv: list[str]) -> int:
         if not t.exists():
             continue
         if t.suffix.lower() == ".js":
-            all_errors += check_js(t, node)
+            all_errors += check_js_file(t, node)
         else:
             all_errors += check_html(t, node)
     if all_errors:

@@ -3572,6 +3572,37 @@ def _alpha_handle(handler, path: str, method: str, user=None) -> bool:
         return True
 
 
+# ---------- 2.3 Studio（自然语言自定义功能工坊）----------
+# 独立包 siu_studio 负责 manifest 校验 / SQLite 存储 / HTTP 路由；proxy 只做"转交"。
+# 包缺失或导入失败时整段静默降级，绝不影响既有功能。
+try:
+    from siu_studio import routes as _studio_routes
+except Exception as _studio_err:  # noqa: BLE001
+    _studio_routes = None
+    sys.stderr.write("[studio] 未加载：%r\n" % (_studio_err,))
+
+
+def _studio_handle(handler, path: str, method: str) -> bool:
+    """把 /studio* 请求转交给 siu_studio.routes；返回 True 表示响应已写出。"""
+    if _studio_routes is None or not path.startswith("/studio"):
+        return False
+    try:
+        user = _session_user(handler.headers) or {}
+        uid = str(user.get("id") or "")
+    except Exception:  # noqa: BLE001
+        uid = ""
+    try:
+        return bool(_studio_routes.handle(handler, path, method, uid))
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write("[studio] %s %s 转交失败：%r\n" % (method, path, exc))
+        try:
+            handler._json(500, {"ok": False, "error": "模块工作台内部错误",
+                                "code": "studio_error"})
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+
 def _first_account_id() -> str:
     """兼容单账号历史数据：无 user_id 的旧推送/旧记录归属第一个本地账号。"""
     with AUTH_LOCK:
@@ -3926,6 +3957,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        # 私有数据（记忆/画像/主动理解/Studio 模块与记录等）一律禁止浏览器与中间层存储，
+        # 配合 service worker network-only：换账号 / 登出后读不到前一账号残留缓存。
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         for header in (headers or []):
             self.send_header("Set-Cookie", header)
@@ -4254,6 +4288,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
         # ---------- Alpha：Persona / Agent Runtime（独立包转交，失败静默降级）----------
         if _alpha_handle(self, path, "GET", _session_user(self.headers)):
+            return
+        # ---------- 2.3 Studio：功能工坊（独立包转交，失败静默降级）----------
+        if _studio_handle(self, path, "GET"):
             return
         if path == "/":
             try:
@@ -4687,6 +4724,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         # ---------- Alpha：Persona / Agent Runtime（独立包转交，失败静默降级）----------
         if _alpha_handle(self, path, "POST", _session_user(self.headers)):
+            return
+        # ---------- 2.3 Studio：功能工坊（独立包转交，失败静默降级）----------
+        if _studio_handle(self, path, "POST"):
             return
         if path == "/shutdown":
             # 仅本机使用：先回应，再退出进程；是否允许重启由看门狗的 pause 标志决定。
