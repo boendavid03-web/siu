@@ -644,10 +644,21 @@ def _run_browser_loop() -> int:
           return false;
         })()""" % old_ver)
 
+        # 先等接口侧 current 变成 old_ver（回滚已生效），再等 DOM 重渲染，避免时序抖动
+        api_rolled = False
+        for _ in range(30):
+            _c, _v = be.req("/studio/modules/%s/versions" % mid)
+            if ((_v or {}).get("current") or "") == old_ver:
+                api_rolled = True
+                break
+            time.sleep(0.5)
+        ok("S8c0-回滚已生效（接口 current == 旧版本）", api_rolled,
+           "GET versions current == old_ver", "cur=%s old=%s" % (cur_ver, old_ver))
+
         note_gone = wait_js(br, """(function(){
           var p = document.querySelector('.siu-mod-pane[data-studio-id="%s"]');
           return !(p && p.querySelector('[data-studio-field="note"]'));
-        })()""" % mid, 15)
+        })()""" % mid, 25)
         ok("S8c-回滚后 note 字段消失", bool(note_gone),
            "旧 schema 不含 note", "old_ver=" + old_ver)
 
@@ -677,10 +688,20 @@ def _run_browser_loop() -> int:
           return false;
         })()""" % new_ver)
 
+        api_restored = False
+        for _ in range(30):
+            _c, _v = be.req("/studio/modules/%s/versions" % mid)
+            if ((_v or {}).get("current") or "") == new_ver:
+                api_restored = True
+                break
+            time.sleep(0.5)
+        ok("S9a0-恢复已生效（接口 current == 新版本）", api_restored,
+           "GET versions current == new_ver", "cur=%s new=%s" % (cur_ver, new_ver))
+
         note_back = wait_js(br, """(function(){
           var p = document.querySelector('.siu-mod-pane[data-studio-id="%s"]');
           return !!(p && p.querySelector('[data-studio-field="note"]'));
-        })()""" % mid, 15)
+        })()""" % mid, 25)
         ok("S9a-恢复新版本后 note 字段回来", bool(note_back),
            "note 字段恢复", "new_ver=" + new_ver)
 
