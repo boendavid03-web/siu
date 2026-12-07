@@ -25,7 +25,7 @@ COPY_FILES = (
     "siu_privacy_settings.py", "siu_user_model.py", "siu_proactive.py",
     "SIU对话原型.html", "personas.json",
 )
-COPY_DIRS = ("siu_memory", "siu_context", "siu_understanding")
+COPY_DIRS = ("siu_memory", "siu_context", "siu_understanding", "siu_studio", "studio_ui")
 
 
 def _copy_ignore(_dir, names):
