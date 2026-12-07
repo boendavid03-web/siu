@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-tools/build_release.py — 生成 SIU-Alpha-Windows.zip 发布包（仅使用 Python 标准库）。
+tools/build_release.py — 生成 SIU-Windows.zip 发布包（仅使用 Python 标准库）。
 
 设计要点
 --------
@@ -10,9 +10,9 @@ tools/build_release.py — 生成 SIU-Alpha-Windows.zip 发布包（仅使用 Py
 2. 打包前自检：候选路径命中禁带文件名/目录片段，或路径与文本内容中出现本机
    绝对用户路径（``<盘符>:\\Users\\``、``/home/``），直接失败并列出命中项，
    不生成带病 zip。
-3. zip 内顶层目录固定为 ``SIU-Alpha-Windows/``；脚本与包内文件都不写死
+3. zip 内顶层目录固定为 ``SIU-Windows/``；脚本与包内文件都不写死
    ``C:\\Users\\<用户名>``、``Desktop`` 之类绝对路径，解压到任意路径均可运行。
-4. 输出 zip 落在仓库根目录：``SIU-Alpha-Windows.zip``。
+4. 输出 zip 落在仓库根目录：``SIU-Windows.zip``。
 
 用法
 ----
@@ -32,8 +32,8 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 ROOT = Path(__file__).resolve().parent.parent
-ZIP_NAME = "SIU-Alpha-Windows.zip"
-TOP_DIR = "SIU-Alpha-Windows"
+ZIP_NAME = "SIU-Windows.zip"
+TOP_DIR = "SIU-Windows"
 
 # 目录片段整段命中即排除（小写比较）。
 EXCLUDED_DIR_SEGMENTS_EXACT = {
@@ -309,3 +309,4 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
