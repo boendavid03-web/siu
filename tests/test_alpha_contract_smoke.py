@@ -76,9 +76,11 @@ RUNTIME_BUDGET_FIELDS = {
     "tool_timeout_seconds", "max_tool_output_bytes",
 }
 AUDIT_RECORD_FIELDS = {
-    "call_id", "persona_id", "user_id", "tool_name",
-    "arguments_summary", "status", "started_at", "duration_ms",
-    "confirmation_id", "result_code",
+    # 契约原字段
+    "call_id", "persona_id", "user_id", "tool_name", "arguments_summary",
+    "status", "started_at", "duration_ms", "confirmation_id", "result_code",
+    # Day2 实现新增的同义字段（契约 §9 已记录）
+    "arguments_digest", "elapsed_ms", "confirmed",
 }
 
 
@@ -236,21 +238,23 @@ class TestPersonaContractSmoke(unittest.TestCase):
 
     # -- 执行器当前为空实现，调用必须抛 NotImplementedError -----------------
 
-    def test_executors_raise_not_implemented(self):
+    def test_executors_implemented_after_day2(self):
+        """Day2 之后：Persona 引擎真实现，Runtime 注册表可用；不再要求抛 NotImplementedError。"""
         persona_engine = PersonaEngine()
         runtime_engine = RuntimeEngine()
         req = PersonaRequest(persona_id="INTP", user_id="u_local",
                              message="hi", session_id="s_4")
         call = ToolCall(call_id="c_4", tool_name="t.a")
 
-        with self.assertRaises(NotImplementedError):
+        # Persona：list_personas 真读 personas.json；respond 需要注入 llm（缺 llm 属调用方错误）
+        personas = persona_engine.list_personas()
+        self.assertGreaterEqual(len(personas), 2)
+        with self.assertRaises(TypeError):
             persona_engine.respond(req)
-        with self.assertRaises(NotImplementedError):
-            persona_engine.list_personas()
-        with self.assertRaises(NotImplementedError):
-            runtime_engine.execute_call(call)
-        with self.assertRaises(NotImplementedError):
-            runtime_engine.dispatch([req])
+
+        # Runtime：未注册工具必须明确拒绝（404），而不是静默成功或抛不可捕获异常
+        result = runtime_engine.dispatch(call)
+        self.assertIn("404", str(getattr(result, "result_code", result)))
 
 
 if __name__ == "__main__":
