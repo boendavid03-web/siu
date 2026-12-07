@@ -29,10 +29,10 @@ jobs:
       - name: Python syntax
         run: |
           python -m py_compile siu_deepseek_proxy.py siu_markers.py siu_proactive.py siu_user_model.py
-          python -m compileall -q siu_memory tests tools
+          python -m compileall -q siu_memory siu_context siu_understanding siu_studio tests tools
 
-      - name: JavaScript syntax (inline <script> blocks)
-        run: python tools/js_syntax_check.py "SIU对话原型.html"
+      - name: JavaScript syntax (inline <script> blocks + Studio ES modules)
+        run: python tools/js_syntax_check.py "SIU对话原型.html" studio_ui.js studio_ui/render.js studio_ui/install.js
 
       - name: Unit tests
         env:
