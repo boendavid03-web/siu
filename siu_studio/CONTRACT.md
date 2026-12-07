@@ -221,6 +221,28 @@ window.SIUStudio = {
 - 弹窗自己实现（`position:fixed` 遮罩 + 卡片），不依赖宿主页面的 `openModal`（宿主函数名可能变）。
 - 视觉跟随宿主 CSS 变量：`var(--muted)` `var(--line)` `var(--bg)` `var(--fg)`；拿不到就用兜底色。
 
+### 4.1 稳定的测试钩子（C 必须实现，D 的 E2E 只认这些）
+
+| 钩子 | 含义 |
+|---|---|
+| `#siuStudioModal` | 工坊弹窗遮罩（`display:none` 表示关闭） |
+| `#siuStudioDesc` | 「用一句话描述你要的功能」输入框（textarea） |
+| `#siuStudioPreview` | 预览区容器（渲染 manifest 名字、字段表、checks 列表、diff） |
+| `#siuStudioInstall` | 「确认安装」按钮 |
+| `#siuStudioInstruction` | 修改模式下的指令输入框 |
+| `#siuStudioUpgrade` | 「确认升级」按钮 |
+| `#siuStudioCancel` | 关闭按钮 |
+| `#siuStudioVersions` | 版本面板容器 |
+| `[data-studio-rollback="<version>"]` | 版本面板里的回滚按钮 |
+| `.siu-mod-pane[data-studio-id="<id>"]` | 模块 pane 根节点（带 `data-studio-board`） |
+| `[data-studio-field="<key>"]` | 表单输入控件（input/textarea/select） |
+| `[data-studio-submit]` | 表单提交按钮 |
+| `[data-studio-records]` | 记录列表容器，行元素 `.studio-record` |
+| `[data-studio-tab]` 属性在 tab 按钮上 | 集成线给 tab 加，C 不用管 |
+
+`openStudio()` 打开后焦点在 `#siuStudioDesc`，`#siuStudioModal` 的 `display` 从 `none` 变 `flex`。
+E2E 会直接用 CDP `document.querySelector('#siuStudioInstall').click()`，所以这些 id 必须真实存在且可点。
+
 ## 5. 验收（集成线 + D 执行）
 
 1. `python -m unittest discover -s tests -p "test_*.py"` ≥ 198 且全部 OK。
