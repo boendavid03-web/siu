@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -23,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mock_llm_server import MockLLM  # noqa: E402
-from siu_e2e_support import Backend, Browser, wait_js  # noqa: E402
+from siu_e2e_support import Backend, Browser, prepare_appdir, wait_js  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "e2e_logs"
@@ -193,6 +195,167 @@ def find_module(be: Backend) -> dict | None:
     return hit[0] if hit else None
 
 
+class MultiUserBackend(Backend):
+    """多账号模式隔离后端。
+
+    照抄 ``Backend.start()`` 的启动环境，仅把 ``SIU_SINGLE_USER`` 改成 ``0``；
+    不修改 ``siu_e2e_support.py``。邀请码在 appdir 的 ``siu_invites.json`` 里预置。
+    """
+
+    def start(self) -> "MultiUserBackend":
+        env = os.environ.copy()
+        env.update({
+            "SIU_PROXY_PORT": str(self.port),
+            "SIU_SINGLE_USER": "0",
+            "SIU_LLM_PROVIDER": "ollama",
+            "SIU_LLM_BASE_URL": self.llm_base,
+            "SIU_LLM_MODEL": "mock-model",
+            "SIU_LLM_API_KEY": "mock-key",
+            "PYTHONIOENCODING": "utf-8",
+        })
+        fh = open(self.log, "a", encoding="utf-8")
+        self.proc = subprocess.Popen(
+            [sys.executable, "siu_deepseek_proxy.py"],
+            cwd=str(self.appdir), env=env, stdout=fh, stderr=subprocess.STDOUT)
+        deadline = time.time() + 40
+        while time.time() < deadline:
+            try:
+                code, _ = self.req("/health")
+                if code == 200:
+                    return self
+            except Exception:  # noqa: BLE001
+                pass
+            if self.proc.poll() is not None:
+                raise RuntimeError(
+                    "backend exited early:\n" +
+                    self.log.read_text(encoding="utf-8", errors="replace")[-4000:])
+            time.sleep(0.4)
+        raise RuntimeError("backend not ready in 40s")
+
+
+def _auth_req(base: str, token: str, path: str, method: str = "GET", body=None):
+    """带 X-SIU-Token 的 JSON 请求；返回 (HTTP 状态码, 响应 dict)。"""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["X-SIU-Token"] = token
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw or "{}")
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8")
+        try:
+            return e.code, json.loads(raw or "{}")
+        except Exception:  # noqa: BLE001
+            return e.code, {"raw": raw[:200]}
+
+
+def run_isolation_checks() -> int:
+    """跨账号隔离真实验证（独立函数，不启动浏览器）。
+
+    甲注册 → 预览+安装 paper 模块 → 写 1 条记录；乙注册后断言：
+    看不到甲的模块、访问详情/记录 404、写入被拒 404 且未落库。
+    断言计入全局 RESULTS；返回退出码（0 全绿 / 1 有失败）。
+    """
+    iso_llm = MockLLM(reply="{}", host="127.0.0.1").start()
+    be: MultiUserBackend | None = None
+    try:
+        appdir = prepare_appdir()
+        # prepare_appdir 默认写空 codes；这里预置两个未使用邀请码。
+        invites = {"codes": {
+            "E2E-ALPHA": {"used": False},
+            "E2E-BETA": {"used": False},
+        }}
+        (appdir / "siu_invites.json").write_text(
+            json.dumps(invites, ensure_ascii=False), encoding="utf-8")
+
+        be = MultiUserBackend(iso_llm.base_url + "/v1", appdir=appdir).start()
+        print("isolation backend", be.base, "appdir", be.appdir, flush=True)
+
+        # 甲注册
+        code_a, reg_a = _auth_req(be.base, "", "/auth/register", "POST",
+                                   {"name": "e2e-alpha", "password": "",
+                                    "invite_code": "E2E-ALPHA"})
+        token_a = (reg_a or {}).get("token") or ""
+        ok("I1-甲账号注册成功", code_a == 200 and bool(token_a),
+           "POST /auth/register 200 且返回 token", "code=%s" % code_a)
+        if not token_a:
+            return 1
+
+        # 甲：预览 → 安装 → 写一条记录
+        _p_code, preview = _auth_req(be.base, token_a, "/studio/preview", "POST",
+                                      {"description": DESC})
+        plan_token = (preview or {}).get("plan_token") or ""
+        manifest = (preview or {}).get("manifest") or {}
+        ok("I2-甲预览拿到 plan_token", bool(plan_token),
+           "POST /studio/preview 返回 plan_token",
+           "ok=%s" % (preview or {}).get("ok"))
+
+        _i_code, install = _auth_req(be.base, token_a, "/studio/install", "POST",
+                                     {"plan_token": plan_token, "manifest": manifest})
+        ok("I3-甲安装 paper 模块", _i_code == 200 and (install or {}).get("ok") is True,
+           "POST /studio/install 200", "code=%s" % _i_code)
+
+        _r_code, rec = _auth_req(be.base, token_a,
+                                  "/studio/modules/paper-manager/records",
+                                  "POST", {"data": {"title": PAPER_A, "venue": "CVPR",
+                                                    "status": "已投稿",
+                                                    "submitted_on": "2026-12-01"}})
+        ok("I4-甲写入一条记录", _r_code == 200 and (rec or {}).get("ok") is True,
+           "POST records 200", "code=%s" % _r_code)
+
+        # 乙注册
+        code_b, reg_b = _auth_req(be.base, "", "/auth/register", "POST",
+                                   {"name": "e2e-beta", "password": "",
+                                    "invite_code": "E2E-BETA"})
+        token_b = (reg_b or {}).get("token") or ""
+        ok("I5-乙账号注册成功", code_b == 200 and bool(token_b),
+           "POST /auth/register 200 且返回 token", "code=%s" % code_b)
+
+        # 乙视角隔离断言
+        _m_code, mods_b = _auth_req(be.base, token_b, "/studio/modules")
+        beta_items = (mods_b or {}).get("items") or []
+        ok("I6-乙看不到甲的模块", _m_code == 200 and not beta_items,
+           "GET /studio/modules 为空", "items=%d" % len(beta_items))
+
+        g1_code, g1 = _auth_req(be.base, token_b, "/studio/modules/paper-manager")
+        ok("I7-乙访问甲模块详情 404",
+           g1_code == 404 and (g1 or {}).get("code") == "not_found",
+           "GET /studio/modules/<id> → 404 not_found",
+           "code=%s body=%s" % (g1_code, json.dumps(g1, ensure_ascii=False)[:120]))
+
+        g2_code, g2 = _auth_req(be.base, token_b,
+                                "/studio/modules/paper-manager/records")
+        ok("I8-乙读甲模块记录 404",
+           g2_code == 404 and (g2 or {}).get("code") == "not_found",
+           "GET records → 404 not_found", "code=%s" % g2_code)
+
+        p_code, p_resp = _auth_req(be.base, token_b,
+                                   "/studio/modules/paper-manager/records",
+                                   "POST", {"data": {"title": "intruder"}})
+        ok("I9-乙写不进甲模块（404 且未落库）",
+           p_code == 404 and (p_resp or {}).get("code") == "not_found",
+           "POST records → 404 not_found，不得写入成功", "code=%s" % p_code)
+
+        # 复核：甲侧记录未被乙污染
+        _a_code, a_recs = _auth_req(be.base, token_a,
+                                    "/studio/modules/paper-manager/records")
+        a_items = (a_recs or {}).get("items") or []
+        ok("I10-甲侧记录未被乙污染", len(a_items) == 1,
+           "甲 records 仍为 1 条", "total=%s" % (a_recs or {}).get("total"))
+    finally:
+        if be:
+            be.stop()
+        iso_llm.stop()
+
+    fail = sum(1 for r in RESULTS if r["verdict"] != "PASS")
+    return 0 if fail == 0 else 1
+
+
 def regression_hint() -> str:
     py = r"C:\Users\DBY\AppData\Local\Programs\Python\Python310\python.exe"
     return (
@@ -207,11 +370,7 @@ def regression_hint() -> str:
 
 
 # ---------------------------------------------------------------- 主流程
-def main() -> int:
-    if "--regression" in sys.argv:
-        print(regression_hint())
-        return 0
-
+def _run_browser_loop() -> int:
     llm = MockLLM(reply="{}", host="127.0.0.1").start()
     be: Backend | None = None
     br: Browser | None = None
@@ -571,6 +730,20 @@ def main() -> int:
             be.stop()
         llm.stop()
 
+    return 0 if not any(r["verdict"] != "PASS" for r in RESULTS) else 1
+
+
+def main() -> int:
+    if "--regression" in sys.argv:
+        print(regression_hint())
+        return 0
+    if "--isolation" in sys.argv:
+        return run_isolation_checks()
+
+    browser_rc = _run_browser_loop()
+    # 主线跑完后执行跨账号隔离验证（独立函数，自带隔离后端实例，不启动浏览器）。
+    iso_rc = run_isolation_checks()
+
     summary = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "results": RESULTS,
                "pass": sum(1 for r in RESULTS if r["verdict"] == "PASS"),
                "fail": sum(1 for r in RESULTS if r["verdict"] != "PASS")}
@@ -579,7 +752,7 @@ def main() -> int:
 
     print("\n" + regression_hint() + "\n", flush=True)
     print("\n== SUMMARY == pass=%d fail=%d" % (summary["pass"], summary["fail"]), flush=True)
-    return 0 if summary["fail"] == 0 else 1
+    return 0 if summary["fail"] == 0 and browser_rc == 0 and iso_rc == 0 else 1
 
 
 if __name__ == "__main__":
