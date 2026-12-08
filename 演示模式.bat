@@ -14,9 +14,34 @@ echo  演示数据写入独立演示目录，不读写你的真实状态；关�
 echo ============================================================
 echo.
 
+rem ---- 0) Python：优先随包 runtime，其次系统 python，再退 py -3 ----
+set "SIU_PY="
+if exist "runtime\python\python.exe" set "SIU_PY=runtime\python\python.exe"
+if not defined SIU_PY (
+  python -c "import sys" >nul 2>nul
+  if not errorlevel 1 set "SIU_PY=python"
+)
+if not defined SIU_PY (
+  py -3 -c "import sys" >nul 2>nul
+  if not errorlevel 1 set "SIU_PY=py -3"
+)
+if not defined SIU_PY (
+  echo [SIU] 未找到 Python：请安装 Python 3.10 或更高版本（安装时勾选 "Add python.exe to PATH"），
+  echo        或使用发行版 zip 自带的 runtime\python。下载 https://www.python.org/downloads/windows/
+  pause
+  exit /b 1
+)
+%SIU_PY% -c "import sys; sys.exit(0 if sys.version_info[:2] >= (3, 10) else 1)"
+if errorlevel 1 (
+  echo [SIU] 需要 Python 3.10 或更高版本；当前版本过低，请升级后重试。
+  %SIU_PY% -c "import sys; print('当前版本：', sys.version.split()[0])"
+  pause
+  exit /b 1
+)
+
 rem ---- 1) 端口：本机已有 SIU 就复用；被别的程序占了就顺延 ----
 set "SIU_PICK="
-for /f "usebackq delims=" %%R in (`python "tools\siu_port_probe.py" %SIU_PROXY_PORT%`) do set "SIU_PICK=%%R"
+for /f "usebackq delims=" %%R in (`%SIU_PY% "tools\siu_port_probe.py" %SIU_PROXY_PORT%`) do set "SIU_PICK=%%R"
 if "%SIU_PICK%"=="NONE" goto portfail
 if "%SIU_PICK%"=="" goto portfail
 for /f "tokens=1,2" %%A in ("%SIU_PICK%") do (
@@ -32,26 +57,11 @@ if not "%SIU_PORT%"=="%SIU_PROXY_PORT%" echo [SIU] 端口 %SIU_PROXY_PORT% 被�
 set "SIU_PROXY_PORT=%SIU_PORT%"
 set "SIU_URL=http://127.0.0.1:%SIU_PORT%/"
 
-rem ---- 2) Python 自检：找不到或版本低于 3.10 时中文报错并暂停 ----
-python -c "import sys" >nul 2>nul
-if errorlevel 1 (
-  echo [SIU] 未找到 python：请先安装 Python 3.10 或更高版本，安装时勾选 "Add Python to PATH"，然后重试。
-  pause
-  exit /b 1
-)
-python -c "import sys; sys.exit(0 if sys.version_info[:2] >= (3, 10) else 1)"
-if errorlevel 1 (
-  echo [SIU] 需要 Python 3.10 或更高版本，当前 Python 版本过低，请升级后重试。
-  python -c "import sys; print('当前版本：', sys.version.split()[0])"
-  pause
-  exit /b 1
-)
-
 rem ---- 3) 启动后端（SIU_DEMO=1 随进程环境传入）----
-start "SIU 演示模式（保持本窗口打开）" /min cmd /c "set SIU_DEMO=1&& python siu_deepseek_proxy.py & echo. & echo [SIU] 演示后端已退出，详见上方报错 & pause"
+start "SIU 演示模式（保持本窗口打开）" /min cmd /c "set SIU_DEMO=1&& %SIU_PY% siu_deepseek_proxy.py & echo. & echo [SIU] 演示后端已退出，详见上方报错 & pause"
 
 rem ---- 4) 等待健康检查通过（最多约 30 秒）----
-python "tools\siu_wait_health.py" %SIU_PROXY_PORT% 30
+%SIU_PY% "tools\siu_wait_health.py" %SIU_PROXY_PORT% 30
 if errorlevel 1 (
   echo [SIU] 后端健康检查超时：请查看那个最小化的「SIU 演示模式」窗口里的报错，或稍后手动访问 %SIU_URL%
   pause

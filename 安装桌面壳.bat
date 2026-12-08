@@ -7,7 +7,8 @@ cd /d "%~dp0"
 echo [SIU] 检查 Python...
 python -c "import sys" >nul 2>nul
 if errorlevel 1 (
-  echo [SIU] 未找到 python：请先安装 Python 3.10 或更高版本，安装时勾选 "Add Python to PATH"，然后重试。
+  echo [SIU] 未找到系统 Python：发行包自带的 runtime\python 可直接双击「启动SIU桌面版.vbs」用浏览器窗口。
+  echo       若要托盘桌面窗口，请安装 Python 3.10+（勾选 Add Python to PATH）后重跑本脚本。
   pause
   exit /b 1
 )

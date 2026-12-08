@@ -49,7 +49,7 @@ EXCLUDED_DIR_SUFFIXES = ("_backups",)
 
 # 禁带文件名（整名精确匹配，小写比较）。
 EXCLUDED_FILE_NAMES = {
-    "siu_state.json", "siu_auth.json", "siu_invites.json", "settings.json",
+    "siu_state.json", "siu_auth.json", "siu_invites.json", "settings.json", "CONTRACT.md",
     "pushes_queue.json", "siu_persona.json", "siu_rain.json",
     "siu_file_access.json", "siu_organize.json", "siu_organize_last.json",
     "siu_organize_seen.json", "siu_push_seen.json", "siu_tray.alive",
@@ -72,7 +72,7 @@ ROOT_INCLUDE_EXPLICIT = {
 # 它们既含本机绝对路径，也不该出现在公开下载里。
 INCLUDE_DIRS = [
     "icons", "siu_memory", "siu_context", "siu_understanding", "siu_studio",
-    "studio_ui", "siu_agent", "alpha_ui", "avatars",
+    "studio_ui", "siu_agent", "avatars", "runtime",
 ]
 
 # docs/ 下单独入包的面向使用者文档。

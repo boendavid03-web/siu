@@ -5878,7 +5878,7 @@ h1, h2, h3, p, strong, small, li,
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
         }).then(function (r) { return r.json(); }).then(function (j) {
           if (msg) {
-            msg.textContent = j.ok ? ('已连接 · ' + (j.model || body.model) + ' · ' + (j.latency_ms || 0) + 'ms') : ('失败：' + (j.error || '未知错误'));
+            msg.textContent = j.ok ? ('已连接 · ' + (j.model || body.model) + ' · ' + (j.latency_ms || 0) + 'ms') : ('失败：' + friendlyLlmError(j.error || '未知错误'));
             msg.style.color = j.ok ? 'var(--accent)' : 'var(--danger-text)';
           }
           // 后端要求重新填写（绑定不一致等）时按提示展示，不静默重试
@@ -7586,7 +7586,7 @@ h1, h2, h3, p, strong, small, li,
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider: obData.provider, base_url: obData.baseUrl, model: obData.model, api_key: obData.key || null })
     }).then(function (r) { return r.json(); }).then(function (j) {
-      obData.tested = j.ok ? ('已连接 · ' + (j.model || obData.model) + ' · ' + (j.latency_ms || 0) + 'ms') : ('失败：' + (j.error || '未知错误'));
+      obData.tested = j.ok ? ('已连接 · ' + (j.model || obData.model) + ' · ' + (j.latency_ms || 0) + 'ms') : ('失败：' + friendlyLlmError(j.error || '未知错误'));
       msg.textContent = obData.tested;
       msg.style.color = j.ok ? 'var(--accent)' : 'var(--danger-text)';
     }).catch(function () {
@@ -7596,6 +7596,34 @@ h1, h2, h3, p, strong, small, li,
     }).finally(function () { if (btn) btn.disabled = false; });
   }
 
+  var obSaveTimer = null;
+  function friendlyLlmError(err) {
+    var s = String(err || '');
+    if (/401|403|authentication|invalid[ _-]?api[ _-]?key|unauthorized/i.test(s)) return 'API Key 无效或已过期，请更换 Key';
+    return s;
+  }
+  function obSaveConfigNow(silent) {
+    obCollect();
+    if (!obData.baseUrl || !obData.model) return Promise.resolve(null);
+    var payload = { provider: obData.provider, base_url: obData.baseUrl, model: obData.model };
+    if (obData.key) payload.api_key = obData.key;
+    return fetch(ENDPOINT + '/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!silent) toast(j && j.ok ? '模型配置已保存' : ('配置没保存成功：' + ((j && j.error) || '未知错误')));
+      return j;
+    }).catch(function () {
+      if (!silent) toast('本地服务没在运行，稍后可在「数据与隐私 → AI 连接」补');
+      return null;
+    });
+  }
+  function scheduleObConfigSave() {
+    obCollect();
+    if (!obData.baseUrl || !obData.model || !obData.key) return;
+    clearTimeout(obSaveTimer);
+    obSaveTimer = setTimeout(function () { obSaveConfigNow(true); }, 400);
+  }
   function bindOnboarding() {
     document.querySelectorAll('[data-ob-group]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -7629,6 +7657,12 @@ h1, h2, h3, p, strong, small, li,
     });
     const test = document.getElementById('obTest');
     if (test) test.addEventListener('click', function () { obCollect(); obTestConnection(); });
+    ['obKey', 'obBaseUrl', 'obModel'].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', scheduleObConfigSave);
+      el.addEventListener('blur', function () { clearTimeout(obSaveTimer); obSaveConfigNow(true); });
+    });
     const skip = document.getElementById('obSkipKey');
     if (skip) skip.addEventListener('click', function () {
       obCollect();

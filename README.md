@@ -3,7 +3,7 @@
 > 一个本地优先（local-first）、模型可替换、由你自己掌控的个人 AI 助手。
 > 目标不是再做一个"什么都能干"的 Agent，而是让 AI 慢慢理解你，并且**你能看见、能改、能带走**。
 
-[![status](https://img.shields.io/badge/status-beta-orange)]() [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
+[![status](https://img.shields.io/badge/status-active-brightgreen)]() [![python](https://img.shields.io/badge/python-3.10%2B-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]()
 
 ---
 
@@ -145,8 +145,8 @@ flowchart TB
 
 ## 快速开始
 
-1. **获取**：打开 https://github.com/boendavid03-web/siu → `Code` → `Download ZIP`；或 `git clone https://github.com/boendavid03-web/siu.git`
-2. **启动**：进入目录，双击 `启动SIU对话.bat`；或在命令行执行 `python siu_deepseek_proxy.py`，浏览器打开 `http://127.0.0.1:8787/`
+1. **获取**：打开 https://github.com/boendavid03-web/siu → `Code` → `Download ZIP`（推荐，包内已带 Python 运行时，无需安装 Python 或 Git）；或 `git clone https://github.com/boendavid03-web/siu.git`
+2. **启动**：进入 `SIU-Windows` 目录，双击 `启动SIU对话.bat`（包内 Python 运行时，无需另装）；或在命令行执行 `python siu_deepseek_proxy.py`，浏览器打开 `http://127.0.0.1:8787/`
 3. **首启**：按引导填写 DeepSeek API Key → 填写名字与身份 → 其余步骤可跳过
 
 > 没有 API Key 时：双击 演示模式.bat 可直接看完整界面与合成数据（角标标注"演示模式 · 合成数据"）。
