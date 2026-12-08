@@ -47,6 +47,17 @@
       if (FS_ZOOM[fsKey] !== 1) root.style.zoom = String(FS_ZOOM[fsKey]);
     })();
   </script>
+  <script>
+    // 日期文案工具放最前面：主脚本里的标题映射在早期就会用到，不能等后面再声明。
+    function siuDayLabel(offset) {
+      var d = new Date();
+      d.setDate(d.getDate() + (parseInt(offset, 10) || 0));
+      return (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日';
+    }
+    function siuWeekdayLabel() {
+      return '周' + '日一二三四五六'.charAt(new Date().getDay());
+    }
+  </script>
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -7746,6 +7757,24 @@ h1, h2, h3, p, strong, small, li,
       if (obStep === 0 && (!obData.baseUrl || !obData.model)) { toast('先填 Base URL 和模型名，或点「稍后配」'); return; }
       if (obStep === 1 && !obData.name) { toast('先告诉我怎么称呼你'); return; }
       if (obStep === 1 && !obData.role) { toast('选一下你现在的身份'); return; }
+      if (obStep === 0) {
+        // 第一步就落盘：用户填完 Key 点「下一步」后立刻可用，不用等到最后一步。
+        // 不阻塞问卷流程，失败只提示，仍可继续往后走。
+        var earlyPayload = {
+          provider: obData.provider, base_url: obData.baseUrl, model: obData.model
+        };
+        if (obData.key) earlyPayload.api_key = obData.key;
+        fetch(ENDPOINT + '/config', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(earlyPayload)
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (j && j.ok) {
+            toast(j.key_configured ? '模型配置已保存，后面几步可以随时跳过' : '模型配置已保存（还没填密钥）');
+          } else {
+            toast('配置没保存成功：' + ((j && j.error) || '未知错误'));
+          }
+        }).catch(function () { toast('本地服务没在运行，稍后可在「数据与隐私 → AI 连接」补'); });
+      }
       if (obStep === 9) { saveObActions(); }
       if (obStep < 10) { openOnboarding(obStep + 1); return; }
       finishOnboarding(false);

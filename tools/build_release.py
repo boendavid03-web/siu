@@ -40,7 +40,7 @@ EXCLUDED_DIR_SEGMENTS_EXACT = {
     "node_modules", "android", "capacitor-www",
     "user_states", "user_memory", "studio_data", "alpha_demo",
     ".venv", "venv", ".git", ".github", "__pycache__", ".pytest_cache",
-    "tests", "tools", "packaging", "avatars", "_data_backups",
+    "tests", "tools", "packaging", "_data_backups",
 }
 
 # 目录片段前缀/后缀规则（小写比较）。
@@ -71,7 +71,7 @@ ROOT_INCLUDE_EXPLICIT = {
 # 它们既含本机绝对路径，也不该出现在公开下载里。
 INCLUDE_DIRS = [
     "icons", "siu_memory", "siu_context", "siu_understanding", "siu_studio",
-    "studio_ui", "siu_agent", "alpha_ui",
+    "studio_ui", "siu_agent", "alpha_ui", "avatars",
 ]
 
 # docs/ 下单独入包的面向使用者文档。
