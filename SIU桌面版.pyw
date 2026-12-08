@@ -64,8 +64,14 @@ HEADLESS_TEST = os.environ.get("SIU_LAUNCH_NO_WINDOW", "") == "1"
 
 APP_TITLE = "SIU"
 WIN_WIDTH, WIN_HEIGHT = 1280, 860
-MUTEX_NAME = r"Local\SIUDesktopLaunch"
-GUI_MUTEX_NAME = r"Local\SIUDesktopGUI"
+# 单实例锁按端口分开：同一个端口只允许一个桌面壳；不同端口（演示 8796 / 真实 8787）
+# 互不影响——否则一个已在跑的实例会把另一个端口的测试或演示实例顶掉。
+MUTEX_NAME = r"Local\SIUDesktopLaunch_%s" % PROXY_PORT
+GUI_MUTEX_NAME = r"Local\SIUDesktopGUI_%s" % PROXY_PORT
+# 第二个实例唤起已有窗口用的命名事件（同样按端口隔离）。
+# 只靠跨进程 ShowWindow 唤不醒 Qt 用 hide() 收进托盘的窗口——Qt 侧窗口状态还是隐藏，
+# 原生还原会被 Qt 覆盖回去；所以由 GUI 进程自己开定时器等这个事件，收到就 showNormal()。
+SHOW_EVENT_NAME = r"Local\SIUDesktopShow_%s" % PROXY_PORT
 EDGE_PATH = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 
 CREATE_NO_WINDOW = 0x08000000
@@ -156,6 +162,32 @@ def acquire_gui_mutex():
     if not handle:
         return None, already
     return handle, already
+
+
+def create_show_event():
+    """GUI 进程侧：建自动复位命名事件（等第二个实例 SetEvent）。失败返回 None。"""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateEventW.restype = ctypes.c_void_p
+        handle = k32.CreateEventW(None, False, False, SHOW_EVENT_NAME)
+        return handle or None
+    except Exception:
+        return None
+
+
+def signal_show_event():
+    """第二个实例侧：唤醒已有 GUI 窗口。成功返回 True。"""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenEventW.restype = ctypes.c_void_p
+        handle = k32.OpenEventW(0x0002, False, SHOW_EVENT_NAME)  # EVENT_MODIFY_STATE
+        if not handle:
+            return False
+        k32.SetEvent(ctypes.c_void_p(handle))
+        k32.CloseHandle(ctypes.c_void_p(handle))
+        return True
+    except Exception:
+        return False
 
 
 def recall_existing_window():
@@ -510,6 +542,10 @@ def open_pyside(start_hidden=False):
             event.ignore()
             self.hide()
             try:
+                log("关闭按钮：窗口收进托盘，后台继续运行")
+            except Exception:
+                pass
+            try:
                 self._tray.showMessage(
                     "SIU 还在后台运行",
                     "双击托盘图标重新打开；右键托盘可退出后台。",
@@ -719,16 +755,41 @@ def open_pyside(start_hidden=False):
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
                 user32.ShowWindow(hwnd, 5)  # SW_SHOW
                 user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004)
+                user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
 
+    # 第二个实例唤起：只靠跨进程 ShowWindow 唤不醒 hide() 进托盘的 Qt 窗口，
+    # 必须由本进程收到事件后自己 showNormal()。
+    show_event = create_show_event()
+    if show_event:
+        def _poll_show_event():
+            try:
+                if ctypes.WinDLL("kernel32").WaitForSingleObject(
+                        ctypes.c_void_p(show_event), 0) == 0:
+                    log("收到唤起事件：把窗口从托盘还原到前台")
+                    force_visible()
+            except Exception:
+                pass
+
+        show_timer = QTimer(app)
+        show_timer.timeout.connect(_poll_show_event)
+        show_timer.start(300)
+    else:
+        log("唤起事件创建失败：第二个实例只能做原生 ShowWindow 兜底")
+
     if start_hidden and tray_ok:
         win.hide()
+        log("窗口以托盘模式启动（不显示主窗口）")
     else:
         win.show()
         force_visible()
         QTimer.singleShot(0, force_visible)
         QTimer.singleShot(1200, force_visible)
+        try:
+            log("主窗口已显示 hwnd=%s 标题=%s" % (int(win.winId()), APP_TITLE))
+        except Exception:
+            pass
 
         def _refresh_taskbar_icon():
             try:
@@ -797,8 +858,12 @@ def main():
     # GUI 单实例：已有桌面实例在跑时，把它的窗口拉到前台，本进程直接退出，避免多窗口堆叠。
     gui_handle, gui_already = acquire_gui_mutex()
     if gui_already:
+        # 先发唤起事件（GUI 进程自己 showNormal，能真的从托盘还原），
+        # 原生 ShowWindow 只作为老版本实例 / 事件缺失时的兜底。
+        signalled = signal_show_event()
         brought = recall_existing_window()
-        log("已有桌面实例在运行：窗口唤起=%s，本进程退出" % brought)
+        log("已有桌面实例在运行：唤起事件=%s 原生还原=%s，本进程退出"
+            % (signalled, brought))
         return 0
 
     if START_IN_TRAY:
