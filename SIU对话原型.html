@@ -1183,8 +1183,8 @@ h1, h2, h3, p, strong, small, li,
         <div id="dynamicThreads"></div>
       </div>
       <div class="local-card" id="siuLocalCard">
-        <div class="avatar">博</div>
-        <div style="flex:1"><strong>博元</strong></div>
+        <div class="avatar" id="siuSidebarAvatar">同</div>
+        <div style="flex:1"><strong id="siuSidebarName">同学</strong></div>
       </div>
     </aside>
     <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
@@ -1210,10 +1210,10 @@ h1, h2, h3, p, strong, small, li,
           <!-- 今天 -->
           <div class="thread-page active" data-thread-page="today">
             <div class="chat-scroll"><div class="chat-inner">
-              <div class="date-marker">2026 年 11 月 23 日 · 周一</div>
+              <div class="date-marker" id="siuDateMarker">今天</div>
               <div class="hero">
                 <div class="hero-eyebrow">YOUR DAY, AT YOUR PACE</div>
-                <h1>晚上好，博元。</h1>
+                <h1 id="siuGreeting">你好。</h1>
                 <p>我帮你看着今天的事，也可以只是聊聊。</p>
               </div>
               <div class="assistant-message">
@@ -6953,7 +6953,45 @@ h1, h2, h3, p, strong, small, li,
     LS_REV_KEY = LS_KEY + '_rev';
     OB_KEY = 'siu_onboard_v1_' + (authUser && authUser.id ? authUser.id : 'guest');
     stateRevision = null;
+    applyUserIdentity();
   }
+
+  // 姓名与问候语：不再写死在某个人身上，按当前账号与本机时间生成。
+  function siuDisplayName() {
+    var n = (authUser && (authUser.name || authUser.nickname)) || '';
+    n = String(n).trim();
+    if (!n || n === '本机' || n === 'u_local') n = '同学';
+    return n;
+  }
+
+  function siuGreetingWord() {
+    var h = new Date().getHours();
+    if (h < 6) return '夜深了';
+    if (h < 11) return '早上好';
+    if (h < 14) return '中午好';
+    if (h < 18) return '下午好';
+    return '晚上好';
+  }
+
+  function applyUserIdentity() {
+    try {
+      var name = siuDisplayName();
+      var greet = document.getElementById('siuGreeting');
+      if (greet) greet.textContent = siuGreetingWord() + '，' + name + '。';
+      var side = document.getElementById('siuSidebarName');
+      if (side) side.textContent = name;
+      var avatar = document.getElementById('siuSidebarAvatar');
+      if (avatar) avatar.textContent = name.slice(0, 1) || 'S';
+      var marker = document.getElementById('siuDateMarker');
+      if (marker) {
+        var now = new Date();
+        var wd = '日一二三四五六'.charAt(now.getDay());
+        marker.textContent = now.getFullYear() + ' 年 ' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · 周' + wd;
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  document.addEventListener('DOMContentLoaded', function () { applyUserIdentity(); });
 
   const _siuNativeFetch = window.fetch.bind(window);
   let siuAuthGateLock = false; // 401 防重入：同一时刻只弹一次登录 gate
@@ -7033,7 +7071,7 @@ h1, h2, h3, p, strong, small, li,
         '<div id="siuAuthRegisterStep2" style="display:none">' +
           '<div style="font-size:12px;color:var(--text);margin:0 0 12px"><span style="' + stepBadge + '">2</span><strong>起个账号名</strong><span style="color:var(--muted);font-size:11px;margin-left:6px">名字和密码随你定</span></div>' +
           '<label style="' + labelStyle + '">账号名</label>' +
-          '<input id="siuAuthName" type="text" autocomplete="username" maxlength="32" placeholder="随便起，比如 博元 / siu" style="' + inputStyle + ';margin-bottom:12px">' +
+          '<input id="siuAuthName" type="text" autocomplete="username" maxlength="32" placeholder="随便起，比如 小林 / siu" style="' + inputStyle + ';margin-bottom:12px">' +
           '<label style="' + labelStyle + '">密码（可以留空）</label>' +
           '<input id="siuAuthPassword" type="password" autocomplete="new-password" placeholder="留空就是免密登录" style="' + inputStyle + '">' +
           '<p style="font-size:10.5px;color:var(--muted);line-height:1.55;margin:7px 0 0">免密账号只靠账号名进入，知道名字的人都能登；主账号建议设一个密码。</p>' +
@@ -7201,7 +7239,7 @@ h1, h2, h3, p, strong, small, li,
   function syncLocalCard() {
     const card = document.getElementById('siuLocalCard');
     if (!card) return;
-    const name = (authUser && authUser.name) || '本机';
+    const name = siuDisplayName();
     const strong = card.querySelector('strong');
     if (strong) strong.textContent = name;
     const av = card.querySelector('.avatar');
