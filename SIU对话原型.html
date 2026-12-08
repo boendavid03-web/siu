@@ -1542,15 +1542,25 @@ h1, h2, h3, p, strong, small, li,
     let toastTimer;
     function toast(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200); }
     /* 桌面壳降级提示：#desktop-fallback 表示本次是“没装 PySide6、改用浏览器打开”，
-       必须让用户看见原因，绝不允许双击后什么都不发生。 */
+       必须让用户看见原因，绝不允许双击后什么都不发生。
+       用独立常驻横条而不是 toast()：页面初始化阶段可能有别的提示复用 toast，
+       2.2 秒就把文案顶掉并隐藏，用户反而看不到原因。 */
     document.addEventListener('DOMContentLoaded', function () {
       if (location.hash !== '#desktop-fallback') return;
-      const el = $('#toast');
-      if (!el) return;
-      el.textContent = '当前是浏览器窗口模式：未检测到桌面窗口组件 PySide6。想要托盘常驻的桌面窗口，请双击「安装桌面壳.bat」联网安装一次；只想用浏览器则直接双击「启动SIU对话.bat」。（点这条可关闭）';
-      el.classList.add('show');
-      clearTimeout(toastTimer);
-      el.addEventListener('click', function () { el.classList.remove('show'); });
+      if (document.getElementById('siu-desktop-fallback-bar')) return;
+      var bar = document.createElement('div');
+      bar.id = 'siu-desktop-fallback-bar';
+      bar.setAttribute('role', 'status');
+      bar.textContent = '当前是浏览器窗口模式：未检测到桌面窗口组件 PySide6。想要托盘常驻的桌面窗口，请双击「安装桌面壳.bat」联网安装一次；只想用浏览器则直接双击「启动SIU对话.bat」。（点这条可关闭）';
+      bar.style.cssText = [
+        'position:fixed', 'left:50%', 'transform:translateX(-50%)', 'bottom:64px',
+        'max-width:min(760px, 92vw)', 'z-index:2147483000', 'cursor:pointer',
+        'background:#2b2b28', 'color:#f4efe6', 'border:1px solid rgba(255,255,255,.16)',
+        'border-radius:12px', 'padding:12px 16px', 'line-height:1.55', 'font-size:13px',
+        'box-shadow:0 12px 32px rgba(0,0,0,.45)'
+      ].join(';');
+      bar.addEventListener('click', function () { bar.remove(); });
+      document.body.appendChild(bar);
     });
     /* 自启 target 脱敏：只显示解释器与文件名，不回显完整用户路径 */
     function autostartTargetLabel(target) {
