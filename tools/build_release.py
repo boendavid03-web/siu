@@ -67,11 +67,15 @@ ROOT_INCLUDE_EXPLICIT = {
     "SIU桌面版.pyw", "LICENSE", "siu_icon_u.ico",
 }
 
-# 整目录入包（相对仓库根）。
+# 整目录入包（相对仓库根）。docs/ 只挑面向使用者的说明，内部设计/验收文档不进包，
+# 它们既含本机绝对路径，也不该出现在公开下载里。
 INCLUDE_DIRS = [
     "icons", "siu_memory", "siu_context", "siu_understanding", "siu_studio",
-    "studio_ui", "siu_agent", "alpha_ui", "docs",
+    "studio_ui", "siu_agent", "alpha_ui",
 ]
+
+# docs/ 下单独入包的面向使用者文档。
+INCLUDE_DOC_FILES = ["docs/DEMO_MODE.md"]
 
 # 必须以 CRLF 行尾入包的脚本（cmd.exe 解析 LF-only 的 .bat 会把 for/if 块截断，
 # 表现为“未找到 python”“'do' 不是内部或外部命令”这类假故障）。
@@ -148,6 +152,11 @@ def classify(rel_posix: str) -> tuple[bool, str]:
 
 
 def is_root_included_file(name: str) -> bool:
+    low = name.lower()
+    # 根目录 *.py / *.pyw 自动入包，但本机的历史备份（backup_*/…_before_*）不进包：
+    # 它们含本机绝对路径与旧逻辑，既非运行必需，也会触发绝对路径自检。
+    if low.startswith("backup") or "_before_" in low:
+        return False
     if name in ROOT_INCLUDE_EXPLICIT:
         return True
     if name.endswith(".py") or name.endswith(".pyw"):
@@ -187,6 +196,12 @@ def collect_included() -> list[Path]:
 
     # 3) 启动器运行时依赖（tools/ 下个别脚本）
     for rel in sorted(ALLOWED_TOOL_FILES):
+        p = ROOT / rel
+        if p.is_file():
+            included.append(p)
+
+    # 4) 面向使用者的单篇 docs（如演示模式说明）
+    for rel in INCLUDE_DOC_FILES:
         p = ROOT / rel
         if p.is_file():
             included.append(p)

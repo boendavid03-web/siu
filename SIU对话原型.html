@@ -1167,8 +1167,8 @@ h1, h2, h3, p, strong, small, li,
         </button>
         <div class="side-label">最近对话</div>
         <div id="threadList">
-          <button class="thread-item active" data-thread="today" data-title="今天 · 11月23日">
-            <svg class="icon sm"><use href="#i-chat"/></svg><div class="thread-text"><div class="thread-title">今天 · 11月23日</div><div class="thread-meta">任务、想法，也聊一点状态</div></div>
+          <button class="thread-item active" data-thread="today" data-title="今天 · 12月8日">
+            <svg class="icon sm"><use href="#i-chat"/></svg><div class="thread-text"><div class="thread-title">今天 · <siu-day data-off="0"></siu-day></div><div class="thread-meta">任务、想法，也聊一点状态</div></div>
           </button>
           <button class="thread-item" data-thread="research" data-title="具身智能科研规划">
             <svg class="icon sm"><use href="#i-chat"/></svg><div class="thread-text"><div class="thread-title">具身智能科研规划</div><div class="thread-meta">计划已保存 · 6 个阶段</div></div>
@@ -1194,7 +1194,7 @@ h1, h2, h3, p, strong, small, li,
       <header class="topbar">
         <div class="top-left">
           <button class="top-button menu-button" id="menuButton" aria-label="打开侧栏"><svg class="icon"><use href="#i-menu"/></svg></button>
-          <div class="breadcrumb">SIU <span style="margin:0 6px">/</span> <strong id="currentTitle">今天 · 11月23日</strong></div>
+          <div class="breadcrumb">SIU <span style="margin:0 6px">/</span> <strong id="currentTitle">今天 · <siu-day data-off="0"></siu-day></strong></div>
         </div>
         <div class="top-right">
           <div class="sync-state"><i class="online-dot" style="background:var(--border)"></i>雨课堂 未连接</div>
@@ -1246,7 +1246,7 @@ h1, h2, h3, p, strong, small, li,
                     <div class="split-records">
                       <div class="split-record"><svg class="icon sm"><use href="#i-work"/></svg><div><strong>通信原理 · 已调整为最低完成量</strong><small>今天只做第 1 题，其余移至明天</small></div><span class="tag work">Work</span></div>
                       <div class="split-record"><svg class="icon sm"><use href="#i-bulb"/></svg><div><strong>让导航 Agent 记住行人的习惯</strong><small>已存入 Ideas，可继续展开</small></div><span class="tag life">Idea</span></div>
-                      <div class="split-record"><svg class="icon sm"><use href="#i-heart"/></svg><div><strong>有点累，想降低今天的节奏</strong><small>11 月 23 日 20:42 · 来自本次对话</small></div><span class="tag life">心情</span></div>
+                      <div class="split-record"><svg class="icon sm"><use href="#i-heart"/></svg><div><strong>有点累，想降低今天的节奏</strong><small><siu-day data-off="0"></siu-day> 20:42 · 来自本次对话</small></div><span class="tag life">心情</span></div>
                     </div>
                     <p style="margin-top:15px">你现在更想做什么？不用急着继续完成任务。</p>
                     <div class="question-options"><button class="question-option" data-quick="1，我想先休息，帮我重新安排今晚">1 先放下任务</button><button class="question-option" data-quick="2，继续聊聊刚才那个导航 Agent 的 idea">2 聊聊这个 idea</button><button class="question-option" data-quick="3，我只是想随便说说话">3 只是随便聊聊</button></div>
@@ -1264,7 +1264,7 @@ h1, h2, h3, p, strong, small, li,
               <div class="assistant-message"><div class="assistant-mark">U</div><div class="assistant-content">
                 <p>早上好。今天满课，我把跑步的最低完成量调整成 10 分钟。另外两个习惯不变，你觉得这样可以吗？</p>
                 <div class="digest">
-                  <div class="digest-head"><div class="digest-title"><svg class="icon sm"><use href="#i-calendar"/></svg>今天，只做这些就够了</div><small>11 月 23 日</small></div>
+                  <div class="digest-head"><div class="digest-title"><svg class="icon sm"><use href="#i-calendar"/></svg>今天，只做这些就够了</div><small><siu-day data-off="0"></siu-day></small></div>
                   <div class="digest-row"><div class="digest-icon"><svg class="icon sm"><use href="#i-book"/></svg></div><div class="digest-main"><strong>英语 · 20 分钟</strong><p>利用晚饭后的一段完整时间。</p></div><button class="soft-button habit-check">完成</button></div>
                   <div class="digest-row"><div class="digest-icon"><svg class="icon sm"><use href="#i-heart"/></svg></div><div class="digest-main"><strong>跑步 · 至少 10 分钟</strong><p>今天满课，已自动降低最低完成量。</p></div><button class="soft-button habit-check">完成</button></div>
                   <div class="digest-row"><div class="digest-icon"><svg class="icon sm"><use href="#i-review"/></svg></div><div class="digest-main"><strong>睡前复盘 · 三句话</strong><p>一件完成的事、一种感受、一个明天的念头。</p></div><button class="soft-button habit-check">完成</button></div>
@@ -1365,7 +1365,7 @@ h1, h2, h3, p, strong, small, li,
         <section class="view" id="view-timeline"><div class="page-scroll"><div class="page-inner">
           <div class="page-heading"><div class="eyebrow">LOOK BACK, NOT LOSE TRACK</div><h1>时间线</h1><p>每一个对话、决定和心情，都能回到当时。</p></div>
           <label class="timeline-search"><svg class="icon sm"><use href="#i-search"/></svg><input id="timelineSearch" placeholder="搜索一个话题、课程或当时的心情"></label>
-          <div class="timeline-day"><div class="timeline-date">11 月 23 日<small>周一 · 今天</small></div><div class="timeline-events">
+          <div class="timeline-day"><div class="timeline-date"><siu-day data-off="0"></siu-day><small><siu-weekday></siu-weekday> · 今天</small></div><div class="timeline-events">
             <article class="timeline-event" data-keywords="导航 agent 行人 idea 累 心情"><time>20:42</time><h3>任务和想法在同一段对话里被分别记住</h3><p>调整通信原理任务；记录“记住行人习惯”的 idea；当下心情是有点累。</p><div class="event-source">来自「今天 · 11月23日」 · 3 条沉淀</div></article>
             <article class="timeline-event" data-keywords="雨课堂 通信原理 作业 文件"><time>18:30</time><h3>雨课堂出现新的作业</h3><p>自动创建任务，并关联企微收到的作业 PDF 与第 4 章课件。</p><div class="event-source">雨课堂 + 文件管家</div></article>
             <article class="timeline-event" data-keywords="习惯 跑步 满课 调整"><time>07:52</time><h3>决定不为了打卡硬撑</h3><p>把今天的跑步从 30 分钟改为 10 分钟，长期习惯规则保持不变。</p><div class="event-source">来自「习惯教练」</div></article>
@@ -1403,7 +1403,7 @@ h1, h2, h3, p, strong, small, li,
         <!-- ===== 每周复盘 ===== -->
         <section class="view" id="view-review"><div class="page-scroll"><div class="page-inner">
           <div class="page-heading"><div class="eyebrow">A WEEK, IN YOUR OWN WORDS</div><h1>每周复盘</h1><p>不是效率审判，而是帮你看清这一周发生了什么。</p></div>
-          <article class="review-letter"><h2>11 月 17 日 — 11 月 23 日</h2><p>这一周，你把大部分精力给了课内任务和科研方向。三次在深夜提到“怕来不及”，但也有两次主动把计划降到了自己能够完成的程度。</p><div class="review-quote">“不是完成得越多越好，而是计划开始更像你真实的生活。”</div><p>你记录了 4 个想法，其中“Agent 的记忆边界”在两周内出现了三次，也许它比一个偶然的念头更值得继续。跑步没有连续，但羽毛球之后，你的心情记录明显更轻松。</p><p>下周可以试试：只保留一个课内最低目标、一个科研问题，以及一个让你真正放松的习惯。</p><div class="inline-actions"><button class="soft-button primary" data-quick="根据本周复盘帮我安排下周">和 SIU 聊聊下周</button><button class="soft-button" data-action="save-review">保存这封复盘</button></div></article>
+          <article class="review-letter"><h2><siu-day data-off="-6"></siu-day> — <siu-day data-off="0"></siu-day></h2><p>这一周，你把大部分精力给了课内任务和科研方向。三次在深夜提到“怕来不及”，但也有两次主动把计划降到了自己能够完成的程度。</p><div class="review-quote">“不是完成得越多越好，而是计划开始更像你真实的生活。”</div><p>你记录了 4 个想法，其中“Agent 的记忆边界”在两周内出现了三次，也许它比一个偶然的念头更值得继续。跑步没有连续，但羽毛球之后，你的心情记录明显更轻松。</p><p>下周可以试试：只保留一个课内最低目标、一个科研问题，以及一个让你真正放松的习惯。</p><div class="inline-actions"><button class="soft-button primary" data-quick="根据本周复盘帮我安排下周">和 SIU 聊聊下周</button><button class="soft-button" data-action="save-review">保存这封复盘</button></div></article>
         </div></div></section>
 
         <!-- ===== 个人记忆（SIU 2.0） ===== -->
@@ -1484,7 +1484,7 @@ h1, h2, h3, p, strong, small, li,
       <section class="memory-section"><h3>当前方向</h3><p id="memoryGoals">电子信息工程大三；正在准备具身智能方向的科研与海外申请。希望系统减少记录成本，而不是增加管理负担。</p><div class="memory-evidence">更新于 11 月 20 日 · 来自建档与后续修正</div></section>
       <section class="memory-section"><h3>学习与工作方式</h3><ul><li>喜欢先理解底层原理，再逐步动手。</li><li>任务多时需要最低完成量，而不是更强的催促。</li><li>科研讨论偏好保留问题与证据链。</li></ul><div class="memory-evidence">6 条对话证据 · 最近一次：今天</div></section>
       <section class="memory-section"><h3>生活与偏好</h3><ul><li>羽毛球和跑步都能帮助恢复状态。</li><li>喜欢讨论技术背后的哲学问题。</li><li>本地优先，敏感信息不主动上传。</li></ul></section>
-      <section class="memory-section"><h3>最近状态 · 仅作当下参考</h3><p>最近任务密度较高，11 月 23 日提到“有点累”。这是一条短期状态，不作为固定标签。</p><div class="memory-evidence">可在一周后自动淡化 · 你可随时删除</div></section>
+      <section class="memory-section"><h3>最近状态 · 仅作当下参考</h3><p>最近任务密度较高，<siu-day data-off="0"></siu-day>提到“有点累”。这是一条短期状态，不作为固定标签。</p><div class="memory-evidence">可在一周后自动淡化 · 你可随时删除</div></section>
       <section class="memory-section"><h3>本次对话沉淀</h3><ul><li>1 个任务调整</li><li>1 条导航 Agent idea</li><li>1 条当下心情</li></ul></section>
     </div>
   </aside>
@@ -1502,7 +1502,7 @@ h1, h2, h3, p, strong, small, li,
   <script>
     // ===== 状态与通用工具 =====
     const state = { view: 'chat', thread: 'today', newCount: 0 };
-    const titles = { today: '今天 · 11月23日', habit: '习惯教练', research: '具身智能科研规划', philosophy: '关于自由和选择', course: '通信原理作业' };
+    const titles = { today: '今天 · ' + siuDayLabel(0), habit: '习惯教练', research: '具身智能科研规划', philosophy: '关于自由和选择', course: '通信原理作业' };
     const chips = {
       today: ['有任务', '想倾诉', '讨论想法', '培养习惯', '定时提醒', '科研计划'],
       habit: ['今天完成了', '今天想休息', '调整提醒时间', '看看本周节奏'],
@@ -6973,8 +6973,29 @@ h1, h2, h3, p, strong, small, li,
     return '晚上好';
   }
 
+  function siuDayLabel(offset) {
+    var d = new Date();
+    d.setDate(d.getDate() + (parseInt(offset, 10) || 0));
+    return (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日';
+  }
+
+  function siuWeekdayLabel() {
+    return '周' + '日一二三四五六'.charAt(new Date().getDay());
+  }
+
+  // 示例内容里的日期不写死：模板用 <siu-day data-off> / <siu-weekday> 占位，加载时替换成当天。
+  function siuHydrateDays() {
+    var days = document.querySelectorAll('siu-day');
+    for (var i = 0; i < days.length; i++) {
+      days[i].textContent = siuDayLabel(days[i].getAttribute('data-off') || '0');
+    }
+    var wds = document.querySelectorAll('siu-weekday');
+    for (var j = 0; j < wds.length; j++) wds[j].textContent = siuWeekdayLabel();
+  }
+
   function applyUserIdentity() {
     try {
+      siuHydrateDays();
       var name = siuDisplayName();
       var greet = document.getElementById('siuGreeting');
       if (greet) greet.textContent = siuGreetingWord() + '，' + name + '。';
