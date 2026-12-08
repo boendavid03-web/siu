@@ -160,6 +160,9 @@ flowchart TB
 - 关闭窗口 = 收进系统托盘、后台继续跑；要真正退出请用托盘菜单 `退出 SIU（停止后台）`。
 - 桌面壳日志：`%TEMP%\siu_desktop.log`（启动参数、端口、异常栈；不含 Key）。
 
+> 口径说明：上面说的 zip 指**仓库内随 main 构建的包**。`v1.0` 那次发布的旧包构建于本次改动之前，里面还没有 `安装桌面壳.bat`；用旧包又想要托盘桌面窗口时，在解压目录里执行两行即可：
+> `python -m venv desktop_venv` 然后 `desktop_venv\Scripts\python.exe -m pip install PySide6`，之后双击 `启动SIU桌面版.vbs` 就会优先用这个环境。
+
 ### 可选依赖（不装不影响主流程）
 
 - `playwright`：用于"任意学校可见浏览器登录导入课表"；不装则只用截图 / ICS / URL 导入。
