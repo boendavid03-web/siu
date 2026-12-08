@@ -1,0 +1,70 @@
+name: judge-smoke
+
+on:
+  workflow_dispatch:
+
+jobs:
+  clean-windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download release anonymously
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/boendavid03-web/siu/releases/download/v1.0/SIU-Windows.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'SIU-Windows.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          $size = (Get-Item -LiteralPath $zip).Length
+          Write-Host "SIZE=$size SHA256=$hash"
+          if ($hash -ne 'B35D813D41F4D72F805B5370435FB0AFD387F960969E704FE2645086E32D2407') { throw 'SHA256 mismatch' }
+
+      - name: Extract
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'SIU-Windows.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'siu-clean'
+          if (Test-Path $root) { Remove-Item $root -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
+          $app = Join-Path $root 'SIU-Windows'
+          Write-Host "APP=$app"
+          Write-Host "RUNTIME=$(Test-Path (Join-Path $app 'runtime\python\python.exe'))"
+          Write-Host "SETTINGS=$(Test-Path (Join-Path $app 'settings.json'))"
+          Write-Host "CONTRACT=$(Test-Path (Join-Path $app 'siu_studio\CONTRACT.md'))"
+
+      - name: Launch with no Python on PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:RUNNER_TEMP 'siu-clean\SIU-Windows'
+          $env:PATH = 'C:\Windows\System32;C:\Windows'
+          $env:SIU_PROXY_PORT = '8794'
+          $bat = Join-Path $app '启动SIU对话.bat'
+          $p = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', "`"$bat`"") -WorkingDirectory $app -PassThru -WindowStyle Minimized
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8794/health' -UseBasicParsing -TimeoutSec 3
+              if ($r.StatusCode -eq 200) { Write-Host "HEALTH=$($r.Content)"; $ok = $true; break }
+            } catch {}
+          }
+          if (-not $ok) {
+            & taskkill.exe /T /F /PID $p.Id 2>$null
+            throw 'health check failed'
+          }
+          $page = Invoke-WebRequest -Uri 'http://127.0.0.1:8794/' -UseBasicParsing -TimeoutSec 10
+          $title = [regex]::Match($page.Content, '<title>(.*?)</title>').Groups[1].Value
+          Write-Host "PAGE_STATUS=$($page.StatusCode) PAGE_BYTES=$($page.Content.Length) TITLE=$title"
+          if ($page.StatusCode -ne 200 -or $page.Content.Length -lt 100000) { throw 'page check failed' }
+          & taskkill.exe /T /F /PID $p.Id 2>$null
+
+      - name: Verify no Python process from system
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Process |
+            Where-Object { $_.CommandLine -match 'siu_deepseek_proxy' } |
+            Select-Object ProcessId, ExecutablePath, CommandLine |
+            Format-List
