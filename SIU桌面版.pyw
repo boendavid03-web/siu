@@ -21,9 +21,12 @@
 import ctypes
 import json
 import os
+import socket
 import subprocess
 import sys
+import tempfile
 import time
+import traceback
 import urllib.request
 from pathlib import Path
 
@@ -32,6 +35,19 @@ if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+
+# 桌面壳日志：pythonw 没有控制台，出问题只能靠日志文件复盘。
+# 只记录启动/端口/后端/异常栈，绝不记录 Key 或任何请求正文。
+LOG_PATH = os.path.join(tempfile.gettempdir(), "siu_desktop.log")
+
+
+def log(message):
+    try:
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write("[%s] [pid %s] %s\n" % (stamp, os.getpid(), message))
+    except Exception:
+        pass
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 PROXY_SCRIPT = os.path.join(PROJECT_ROOT, "siu_deepseek_proxy.py")
@@ -61,7 +77,11 @@ SPAWN_PYW_WAIT = 10.0      # 第一阶段 pythonw 等待时长
 SPAWN_PYEXE_WAIT = 15.0    # 第二阶段 python.exe 等待时长
 SPAWN_CONTENDER_WAIT = 25.0  # 已有其他启动器在拉起时的等待时长
 
-FALLBACK_HINT = "可先双击项目里的启动SIU对话.bat，或等 watchdog 30 秒自动重启。"
+# 桌面窗口不可用、降到浏览器时置 1：open_edge 会把提示参数带进 URL
+FALLBACK_FLAG = {"on": False}
+
+FALLBACK_HINT = ("可先双击项目里的启动SIU对话.bat（浏览器打开）；"
+                 "想用桌面窗口请先双击「安装桌面壳.bat」联网安装 PySide6。")
 
 
 # ---------------------------------------------------------------- 健康检查
@@ -73,6 +93,16 @@ def health_ok(timeout=HEALTH_TIMEOUT):
             return getattr(resp, "status", 200) == 200
     except Exception:
         return False
+
+
+def port_taken_by_other(timeout=1.0):
+    """端口能连上、但 /health 不通 —— 说明是别的程序占着这个端口。"""
+    try:
+        with socket.create_connection((PROXY_HOST, int(PROXY_PORT)), timeout=timeout):
+            pass
+    except Exception:
+        return False
+    return not health_ok(timeout=timeout)
 
 
 def initial_health_check():
@@ -262,8 +292,15 @@ def terminate_child(child):
 
 def ensure_proxy():
     """确保代理就绪。返回 (ok, error_message)。"""
+    if port_taken_by_other():
+        log("port %s 被其他程序占用（能连上但 /health 不通）" % PROXY_PORT)
+        return False, ("端口 %s 已被其他程序占用。\n"
+                       "请关掉占用该端口的程序，或设置环境变量 SIU_PROXY_PORT 换一个端口后重试。"
+                       % PROXY_PORT)
     if initial_health_check():
+        log("后台已在运行：%s" % HEALTH_URL)
         return True, None
+    log("后台未就绪，开始拉起本地代理（%s）" % PROXY_SCRIPT)
 
     handle, already = acquire_mutex()
     try:
@@ -274,20 +311,32 @@ def ensure_proxy():
                 pyw = resolve_pythonw()
                 child = None
                 if pyw:
+                    log("阶段 1：用 %s 拉起代理" % pyw)
                     child = spawn_proxy(pyw, detached=True)
+                else:
+                    log("阶段 1 跳过：找不到 pythonw.exe")
 
                 if not wait_health(SPAWN_PYW_WAIT, interval=1.0):
+                    log("阶段 1 超时（%.0fs），清理自己拉起的子进程后改用 python.exe" % SPAWN_PYW_WAIT)
                     # 只杀自己刚拉起并记录的 PID，绝不按名字批量杀
                     terminate_child(child)
 
                     # 第二阶段：同目录 python.exe + CREATE_NO_WINDOW
                     py_exe = resolve_python_exe()
                     if py_exe is None:
+                        log("阶段 2 失败：找不到 python.exe")
                         return False, "找不到可用的 python.exe / pythonw.exe，无法拉起本地代理。"
+                    log("阶段 2：用 %s 拉起代理" % py_exe)
                     spawn_proxy(py_exe, detached=False)
 
                     if not wait_health(SPAWN_PYEXE_WAIT, interval=1.0):
+                        log("阶段 2 超时（%.0fs），代理仍未就绪" % SPAWN_PYEXE_WAIT)
+                        if port_taken_by_other():
+                            return False, ("端口 %s 已被其他程序占用。\n"
+                                           "请关掉占用该端口的程序，或设置环境变量 SIU_PROXY_PORT 换一个端口后重试。"
+                                           % PROXY_PORT)
                         return False, "本地代理在两次尝试（pythonw / python.exe）后仍未就绪。"
+                log("阶段 1 成功：代理已就绪")
         else:
             # 已有其他启动器在拉起：统一轮询等待，不重复 spawn
             if not wait_health(SPAWN_CONTENDER_WAIT, interval=1.0):
@@ -697,9 +746,20 @@ def open_pyside(start_hidden=False):
 
 
 def open_edge():
-    """后端 3：Edge 无边框 app 窗口。"""
+    """后端 3：优先 Edge 无边框 app 窗口；没有 Edge 就用系统默认浏览器打开页面。
+
+    如果是「PySide6 缺失」降级过来的，URL 带上 #desktop-fallback，页面会显示一条
+    说明条（比阻塞式弹窗更稳：不会卡住进程，也不会出现“双击没反应”）。
+    """
+    target = APP_URL + ("#desktop-fallback" if FALLBACK_FLAG["on"] else "")
+    if not os.path.isfile(EDGE_PATH):
+        import webbrowser
+        if not webbrowser.open(target):
+            raise RuntimeError("既没有 Edge，也无法用默认浏览器打开 %s" % APP_URL)
+        log("未找到 Edge，已用系统默认浏览器打开 %s" % target)
+        return "Browser"
     subprocess.Popen(
-        [EDGE_PATH, "--app=" + APP_URL,
+        [EDGE_PATH, "--app=" + target,
          "--window-size=%d,%d" % (WIN_WIDTH, WIN_HEIGHT)],
         cwd=PROJECT_ROOT,
         creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS,
@@ -712,22 +772,33 @@ def open_edge():
 
 
 # ---------------------------------------------------------------- 主流程
+def _backend_label(backend):
+    name = getattr(backend, "__name__", "lambda")
+    return {"open_pyside": "PySide6 窗口", "open_webview": "pywebview 窗口",
+            "open_edge": "Edge 窗口", "lambda": "PySide6 托盘启动"}.get(name, name)
+
+
 def main():
+    log("=== 桌面壳启动 === 端口=%s 演示=%s 参数=%s 解释器=%s"
+        % (PROXY_PORT, os.environ.get("SIU_DEMO", ""), sys.argv[1:], sys.executable))
     set_windows_app_id()
     clear_pause()
     ok, err = ensure_proxy()
     if not ok:
+        log("启动中止：本地代理不可用 -> %s" % (err or ""))
         native_error("SIU 启动失败",
                      "无法连接本地代理 %s。\n%s\n%s" % (HEALTH_URL, err or "", FALLBACK_HINT))
         return 1
 
     if HEADLESS_TEST:
+        log("SIU_LAUNCH_NO_WINDOW=1：只做代理拉起，不开窗口")
         return 0
 
     # GUI 单实例：已有桌面实例在跑时，把它的窗口拉到前台，本进程直接退出，避免多窗口堆叠。
     gui_handle, gui_already = acquire_gui_mutex()
     if gui_already:
-        recall_existing_window()
+        brought = recall_existing_window()
+        log("已有桌面实例在运行：窗口唤起=%s，本进程退出" % brought)
         return 0
 
     if START_IN_TRAY:
@@ -735,18 +806,52 @@ def main():
     else:
         backends = (open_webview, open_pyside, open_edge)
     last_error = None
+    missing_pyside = False
     for backend in backends:
         try:
+            log("尝试后端：%s" % _backend_label(backend))
+            if missing_pyside and getattr(backend, "__name__", "") == "open_edge":
+                FALLBACK_FLAG["on"] = True
+                log("PySide6 缺失：改为浏览器窗口，并在页面里显示提示条")
             backend()
+            log("后端 %s 已接管窗口，正常退出" % _backend_label(backend))
             return 0
         except Exception as exc:  # 单后端失败 -> 自动降级
             last_error = exc
+            if isinstance(exc, ImportError) and "PySide6" in str(exc):
+                missing_pyside = True
+            log("后端 %s 失败：%s: %s\n%s" % (
+                _backend_label(backend), type(exc).__name__, exc, traceback.format_exc()))
             continue
 
-    native_error("SIU 启动失败",
-                 "所有窗口后端均不可用。\n最后错误：%r\n%s" % (last_error, FALLBACK_HINT))
+    native_error(
+        "SIU 桌面版启动失败",
+        "本机没有任何可用的窗口后端（PySide6 / pywebview / Edge 均不可用）。\n"
+        "最后错误：%r\n\n"
+        "可以这样处理：\n"
+        "1) 双击「安装桌面壳.bat」联网安装 PySide6 后再试；\n"
+        "2) 或直接双击「启动SIU对话.bat」用浏览器打开。\n"
+        "详细日志：%s" % (last_error, LOG_PATH))
     return 1
 
 
+def guarded_main():
+    """pythonw 没有控制台，任何未捕获异常都必须落日志并弹窗，不能静默退出。"""
+    try:
+        return main()
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001
+        log("未捕获异常：%s: %s\n%s" % (type(exc).__name__, exc, traceback.format_exc()))
+        native_error(
+            "SIU 桌面版启动失败",
+            "程序启动时出现异常，已经写入日志。\n"
+            "%s: %s\n\n"
+            "可以先双击「启动SIU对话.bat」用浏览器打开；"
+            "想用桌面窗口请双击「安装桌面壳.bat」安装 PySide6 后再试。\n"
+            "日志：%s" % (type(exc).__name__, str(exc)[:300], LOG_PATH))
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(guarded_main())

@@ -1541,6 +1541,17 @@ h1, h2, h3, p, strong, small, li,
     };
     let toastTimer;
     function toast(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200); }
+    /* 桌面壳降级提示：#desktop-fallback 表示本次是“没装 PySide6、改用浏览器打开”，
+       必须让用户看见原因，绝不允许双击后什么都不发生。 */
+    document.addEventListener('DOMContentLoaded', function () {
+      if (location.hash !== '#desktop-fallback') return;
+      const el = $('#toast');
+      if (!el) return;
+      el.textContent = '当前是浏览器窗口模式：未检测到桌面窗口组件 PySide6。想要托盘常驻的桌面窗口，请双击「安装桌面壳.bat」联网安装一次；只想用浏览器则直接双击「启动SIU对话.bat」。（点这条可关闭）';
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      el.addEventListener('click', function () { el.classList.remove('show'); });
+    });
     /* 自启 target 脱敏：只显示解释器与文件名，不回显完整用户路径 */
     function autostartTargetLabel(target) {
       if (!target) return '';

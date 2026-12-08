@@ -64,6 +64,7 @@ ROOT_INCLUDE_EXPLICIT = {
     "SIU对话原型.html", "sw.js", "manifest.webmanifest", "personas.json",
     "studio_ui.js", "README.md", "README-快速开始.txt", "requirements.txt",
     "启动SIU对话.bat", "启动SIU后台.vbs", "启动SIU桌面版.vbs", "演示模式.bat",
+    "安装桌面壳.bat",
     "SIU桌面版.pyw", "LICENSE", "siu_icon_u.ico",
 }
 

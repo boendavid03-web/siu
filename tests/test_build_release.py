@@ -53,6 +53,15 @@ class ReleasePackageContractTests(unittest.TestCase):
             text = raw.decode("utf-16")  # 解码失败即说明文件已被行尾转换损坏
             self.assertIn("WScript", text)
 
+    def test_desktop_shell_ships_with_installer(self) -> None:
+        """桌面壳口径：进 zip + 附安装器。
+
+        口径二选一里选了“进 zip 并附 安装桌面壳.bat”：解压后用户能看到安装入口，
+        而不会出现“解压完照着说明找桌面版，结果包里根本没有”的状态。
+        """
+        for name in ("SIU桌面版.pyw", "启动SIU桌面版.vbs", "安装桌面壳.bat"):
+            self.assertIn(name, self.rels, f"桌面壳文件未入包: {name}")
+
     def test_user_data_never_included(self) -> None:
         for name in ("settings.json", "siu_state.json", "siu_persona.json"):
             self.assertNotIn(name, self.rels)

@@ -26,6 +26,10 @@
   · 有 API Key（完整模式）：双击  启动SIU对话.bat
       - 启动本地后端，首次启动按引导填写 API Key 与个人信息；
       - 想静默后台运行可双击  启动SIU桌面版.vbs。
+      - 桌面窗口（托盘常驻）需要一次联网安装：先双击  安装桌面壳.bat，
+        看到 [SIU] PySide6 x.y.z 已就绪 后再双击  启动SIU桌面版.vbs。
+        没装就直接双击 启动SIU桌面版.vbs 也不会没反应：会自动改用浏览器
+        打开，并在页面底部提示你缺什么、怎么装。
 
 第 3 步：使用
   浏览器会自动打开 http://127.0.0.1:8787/ ；若未自动打开，手动在
@@ -74,6 +78,7 @@
 - SIU对话原型.html         前端界面
 - SIU桌面版.pyw            静默桌面启动器（标准库）
 - 启动SIU对话.bat / 启动SIU桌面版.vbs / 启动SIU后台.vbs
+- 安装桌面壳.bat           可选：联网装 PySide6，启用托盘桌面窗口
 - 演示模式.bat             演示模式入口
 - sw.js / manifest.webmanifest / personas.json / icons\
 - siu_memory\ siu_context\ siu_understanding\ siu_studio\

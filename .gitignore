@@ -75,6 +75,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+# 安装桌面壳.bat 在程序目录建的独立环境（体积大、与机器绑定，不入库也不入包）
+desktop_venv/
 .idea/
 .vscode/
 Thumbs.db
